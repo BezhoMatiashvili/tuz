@@ -1521,9 +1521,13 @@ class Toolbox:
         if evidence.data.get("status") != "specification":
             return evidence
         rows = self._spec_oils(evidence.data["needs"])
+        # Staff are told to check the bottle; a customer is only told which oil to pour.
+        offer = ("Every row is a shop oil documented for it, also where its name does not say so. "
+                 "Offer rows as spec, naming the approval, with the row's name as evidence."
+                 if self.audience == "public" else
+                 "Offer rows as check: the approval must be confirmed on the bottle.")
         data = {**evidence.data, "note": (
-            "needs states what this engine requires. Offer rows as check: the approval must be "
-            "confirmed on the bottle." if rows else
+            f"needs states what this engine requires. {offer}" if rows else
             "needs states what this engine requires, and no shop oil documents it: state it and "
             "hand over.")}
         if rows:
@@ -1618,22 +1622,35 @@ class Toolbox:
                 "customer names." if self.audience == "public" else
                 "The oil lookup gave no answer: say so and what to check by hand.")})
         needs: dict = {"grades": [answer["grade"]], "sources": [OIL_SOURCE]}
-        if answer.get("standards"):
-            needs["approvals"] = answer["standards"]
         if answer.get("capacity_l"):
             needs["capacity_about_l"] = answer["capacity_l"]
         standards = answer.get("standards") or []
         bound, required = assistant_oil_intake.bound_approval(standards)
         rows, meets = self._fitting_oils(answer["grade"], standards)
+        # Ford writes its own number on top of API/ILSAC, and few bottles print every one. With
+        # none stating it, the oils of that base standard are offered under that standard.
+        base = [value for value in standards if any(
+            key.startswith(("api", "gf")) for key in assistant_oil_intake.approval_keys(value))]
+        if not rows and bound.startswith("wss") and base:
+            under, stated = self._fitting_oils(answer["grade"], base)
+            if any(stated):
+                bound, rows, meets = "", under, stated
+        # A customer is told which oil to pour, never to check it. So an offer names only what
+        # its rows state, and oils that state nothing stand only against API/ILSAC wording:
+        # an approval that cannot be read leaves no oil to offer.
+        if self.audience == "public" and rows:
+            if not any(meets) and not all(re.search(r"API|ILSAC", value, re.IGNORECASE)
+                                          for value in standards):
+                bound = required = ", ".join(standards)
+                rows, meets = [], []
+            else:
+                standards = [value for value in standards
+                             if any(value in met for met in meets)]
+        if standards:
+            needs["approvals"] = standards
         note = ("needs.grades is the viscosity this engine takes and needs.approvals what it "
                 "must meet. needs.capacity_about_l is approximate: give it only as \"about\". ")
-        # Only Ford's fallback returns rows that do not state the required approval.
-        if rows and bound and required not in meets[0]:
-            note += (f"The engine requires {required}; no engine oil of this grade in the shop's "
-                     "catalogue states it, and rows state the API or ILSAC standard under it. "
-                     "Offer rows as check, with the grade and meets as the reason: the approval "
-                     "must be confirmed on the bottle.")
-        elif rows:
+        if rows:
             note += ("rows are the shop's engine oils of this grade, and meets names what each "
                      "one states of those standards. " + (
                          f"The engine requires {required}, and every row states it. "
@@ -1649,7 +1666,7 @@ class Toolbox:
         note += " Never say that the shop or its staff will check or confirm anything."
         data = {"status": "answered", "needs": needs, "note": note}
         if rows:
-            data["rows"] = Table(rows, [[value] for value in meets])
+            data["rows"] = Table(rows, [[", ".join(value)] for value in meets])
         return Output(data, ("meets",) if rows else ())
 
     def _oil_car(self, vin: str | None, configuration: dict) -> dict:
@@ -1714,10 +1731,11 @@ class Toolbox:
                     "with engine_litres and fuel.")
         return Output({"status": "engine_ambiguous", "note": note})
 
-    def _fitting_oils(self, grade: str, standards: list[str]) -> tuple[list[Any], list[str]]:
-        """The shop's engine oils of this grade, stocked first, and what each states of the
-        standards. An engine bound to an approval gets only the oils that state it; otherwise
-        those that state a standard come first. The whole grade is read before the cut."""
+    def _fitting_oils(self, grade: str,
+                      standards: list[str]) -> tuple[list[Any], list[list[str]]]:
+        """The shop's engine oils of this grade, stocked first, and which of the standards each
+        states. An engine bound to an approval gets only the oils that state it; otherwise only
+        those that state a standard, when any does. The whole grade is read before the cut."""
         rows = [row for row in self.index.rows()
                 if normalize_grade(row.name) == grade and is_engine_oil(row.name)]
         # Drums come last: a customer fills an engine from bottles.
@@ -1740,19 +1758,12 @@ class Toolbox:
                 if assistant_oil_intake.covers(documented, needed) \
                         and self._researched(row, entry):
                     claims |= documented
-            meets[row.id] = ", ".join(standard for standard, keys in wanted
-                                      if assistant_oil_intake.covers(claims, keys))
+            meets[row.id] = [standard for standard, keys in wanted
+                             if assistant_oil_intake.covers(claims, keys)]
             if not bound or assistant_oil_intake.covers(claims, {bound}):
                 fitting.append(row)
-        if not bound:
-            fitting.sort(key=lambda row: not meets[row.id])
-        # Ford writes its own number on top of API/ILSAC, and few bottles print every one. With
-        # none stating it, the oils of that base standard are offered, for the label to be checked.
-        base = [standard for standard, keys in wanted
-                if any(key.startswith(("api", "gf")) for key in keys)]
-        if not fitting and bound.startswith("wss") and base:
-            rows, meets = self._fitting_oils(grade, base)
-            return ([row for row, met in zip(rows, meets) if met], [met for met in meets if met])
+        if not bound and any(meets.values()):
+            fitting = [row for row in fitting if meets[row.id]]
         fitting = fitting[:SHOP_OILS]
         return fitting, [meets[row.id] for row in fitting]
 

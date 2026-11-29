@@ -420,10 +420,13 @@ hand-entered VIN references first. Otherwise it asks `oil_model.py`: Gemini thro
 OpenRouter, GPT's small model only when Gemini fails, with car facts only (never the VIN). It
 keeps the first grade named and reads every engine oil of it in the catalogue. When a standard
 binds the engine (a maker approval or an ACEA C class), only oils that state it are offered,
-from their name, cross numbers or current package research; otherwise those that state a
-standard come first. The reply is three short lines (car, grade and approval, approximate
-litres) and says nothing about staff checking. The Shell, Pakelo and Fuchs selectors are no
-longer asked for oil by the assistant. A confirmed oil card is tied to its current warehouse
+from their name, cross numbers or current package research; otherwise only those that state a
+standard, when any does. An offer names only standards its own rows state; a Ford number no
+oil states gives way to the listed API/ILSAC oils under that standard. The reply is short lines
+(car, grade and approval, approximate litres, "we offer"). A customer is never asked to check a
+label, an approval or the stock, and is told nothing about how old the stock figures are: an
+unknown availability is not shown. The Shell, Pakelo and Fuchs selectors are no longer asked
+for oil by the assistant. A confirmed oil card is tied to its current warehouse
 row.
 The reverse API uses the same approval and viscosity rules for each reviewed configuration.
 

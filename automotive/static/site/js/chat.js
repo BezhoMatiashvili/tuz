@@ -202,12 +202,15 @@ function cardRow(card) {
     const label = text('chat.sap_code') || 'SAP: {code}';
     row.append(el('span', 'card__sap', fill(label, { code: card.sap_code })));
   }
-  // The marker's shape tells the availability as well as its colour does.
-  const state = el('span', 'card__state');
-  const stock = el('span', 'card__stock', text(`avail.${availability}`) || text('avail.unknown'));
-  stock.dataset.availability = availability;
-  state.append(stock);
-  row.append(state);
+  // The marker's shape tells the availability as well as its colour does. An unknown one is
+  // not shown: a customer is not told how current the stock figures are.
+  if (availability !== 'unknown') {
+    const state = el('span', 'card__state');
+    const stock = el('span', 'card__stock', text(`avail.${availability}`));
+    stock.dataset.availability = availability;
+    state.append(stock);
+    row.append(state);
+  }
   return row;
 }
 

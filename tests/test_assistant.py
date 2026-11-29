@@ -21,6 +21,7 @@ import httpx
 
 from automotive import assistant_oil_intake, assistant_prompt, stock
 from automotive.api import ConversationTurn, clamp_turn
+from automotive.assistant import HEDGE
 from automotive.assistant_tools import (
     FILTER_GROUPS,
     OIL_GROUPS,
@@ -2581,6 +2582,14 @@ class FailureTests(unittest.TestCase):
                          "since, so say nothing about stock or availability (not in stock, "
                          "available, out of stock or \"we have\"): the cards ask the "
                          "customer to check with the shop")
+        # A customer's turn is told nothing about the figures' age or about checking.
+        script = Script(done())
+        chat = service(script)
+        chat.catalog_store.current().observed_at = NOW - timedelta(hours=40)
+        run(chat, "ხუნდები", dialogue={"audience": "public"})
+        note = context_of(script.requests[0])["stock_note"]
+        self.assertIn("ask the customer to check nothing", note)
+        self.assertNotIn("40 hours", note)
 
     def test_a_customer_turn_after_hours_tells_the_model_the_shop_is_closed(self):
         public = {"memory": {"language": "en"}, "audience": "public"}
@@ -3028,11 +3037,11 @@ class ApprovalTests(unittest.TestCase):
 
     ASKED = car(make="Toyota", model="Camry", year=2015, engine_litres=2.5, fuel="petrol")
 
-    def guide(self, standards, rows, repository=None):
+    def guide(self, standards, rows, repository=None, audience="public"):
         script = Script(says(use("oil_guide", self.ASKED)), done())
         run(service(script, rows=rows, repository=repository,
                     oil=Oil("5W-30", standards=standards)),
-            "Camry 2015 2.5 ბენზინი ზეთი")
+            "Camry 2015 2.5 ბენზინი ზეთი", dialogue={"audience": audience})
         content, error = tool_results(script.requests[1])[0]
         self.assertFalse(error, content)
         return content
@@ -3082,25 +3091,38 @@ class ApprovalTests(unittest.TestCase):
         content = self.guide(("MB 229.5",), rows, Researched(rows, "older"))
         self.assertNotIn("rows", content)
 
-    def test_an_industry_standard_only_puts_the_oils_that_state_it_first(self):
+    def test_an_industry_standard_keeps_the_oils_that_state_it_when_any_does(self):
         rows = [self.oil_row(1, "ზეთი A 5W30 1L"), self.oil_row(2, "ზეთი B 5W30 SP 1L", "API SP"),
                 self.oil_row(3, "ზეთი C 5W30 1L", "API SL")]
         content = self.guide(("API SN", "ILSAC GF-5"), rows)
         names = [item[1] for item in content["rows"]]
-        self.assertEqual(names[0], "ზეთი B 5W30 SP 1L")  # a newer edition covers an older one
-        self.assertEqual(len(names), 3)
+        self.assertEqual(names, ["ზეთი B 5W30 SP 1L"])  # a newer edition covers an older one
         self.assertEqual(content["rows"][0][-1], "API SN")
+        self.assertEqual(content["needs"]["approvals"], ["API SN"])
+        # API/ILSAC wording no oil states leaves the grade's oils, named by grade alone.
+        content = self.guide(("API Certification Seal",), rows)
+        self.assertEqual(len(content["rows"]), 3)
+        self.assertNotIn("approvals", content["needs"])
+        # An approval that cannot be read leaves a customer no oil; staff see the grade's.
+        content = self.guide(("Porsche A40",), rows)
+        self.assertNotIn("rows", content)
+        self.assertEqual(content["needs"]["approvals"], ["Porsche A40"])
+        self.assertIn("The engine requires Porsche A40", content["note"])
+        self.assertEqual(len(self.guide(("Porsche A40",), rows, audience="staff")["rows"]), 3)
 
-    def test_a_ford_number_no_oil_states_falls_back_to_its_base_standard_for_checking(self):
+    def test_a_ford_number_no_oil_states_falls_back_to_its_base_standard(self):
         rows = [self.oil_row(1, "ზეთი A 5W30 1L"), self.oil_row(2, "ზეთი B 5W30 1L", "API SP")]
         content = self.guide(("WSS-M2C946-A", "API SN", "ILSAC GF-5"), rows)
         self.assertEqual([item[1] for item in content["rows"]], ["ზეთი B 5W30 1L"])
-        self.assertIn("Offer rows as check", content["note"])
+        self.assertIn("Offer rows as spec", content["note"])
+        self.assertEqual(content["needs"]["approvals"], ["API SN"])  # not the Ford number
+        staff = self.guide(("WSS-M2C946-A", "API SN"), rows, audience="staff")
+        self.assertEqual(staff["needs"]["approvals"], ["WSS-M2C946-A", "API SN"])
         # An oil stating Ford's number is the only one offered, as before.
         stated = [*rows, self.oil_row(3, "ზეთი C 5W30 1L", "WSS-M2C946-A")]
         content = self.guide(("WSS-M2C946-A", "API SN"), stated)
         self.assertEqual([item[1] for item in content["rows"]], ["ზეთი C 5W30 1L"])
-        self.assertNotIn("as check", content["note"])
+        self.assertEqual(content["needs"]["approvals"], ["WSS-M2C946-A"])
         # No base standard named, or another maker's approval: nothing is offered.
         for standards in (("WSS-M2C950-A",), ("MB 229.51", "API SN")):
             self.assertNotIn("rows", self.guide(standards, rows))
@@ -3112,6 +3134,8 @@ class ApprovalTests(unittest.TestCase):
                                ("ACEA C2", "HELIX ULTRA ECT C2/C3 0W30"), ("ACEA C3", "C-3"),
                                ("ACEA C2", "(LL12FE; C2)"), ("ACEA C3", "ESP (C2/3)"),
                                ("VW 507 00", "ESP 5W30 (504/507)"), ("VW 507 00", "(504/7)"),
+                               ("Volkswagen 502 00", "VW 502 00"),
+                               ("Mercedes-Benz 229.52", "MB 229.52"),
                                ("ILSAC GF-5", "ILSAC GF-6A")):
             claims = assistant_oil_intake.approval_keys(wanted)
             self.assertTrue(assistant_oil_intake.covers(
@@ -3126,6 +3150,22 @@ class ApprovalTests(unittest.TestCase):
                          ("", ""))
         self.assertEqual(assistant_oil_intake.bound_approval(["ACEA A3", "BMW Longlife-01"]),
                          ("ll01", "BMW Longlife-01"))
+
+    def test_a_customer_is_never_sent_to_check_something(self):
+        for text in ("⚠️ დაშვება ბოთლზე უნდა გადამოწმდეს",
+                     "მარაგის მონაცემები ძველია, გთხოვთ გადაამოწმოთ მაღაზიაში.",
+                     "მარაგი გადაამოწმეთ მაღაზიასთან.", "ℹ️ მარაგი დააზუსტეთ მაღაზიაში.",
+                     "ნაკრების არსებობა გთხოვთ, დაზუსტოთ მაღაზიაში.",
+                     "Please check the label.", "Confirm availability with the shop."):
+            self.assertTrue(HEDGE.search(text), text)
+        for text in ("ფასს ჩვენი გუნდი დაგიზუსტებთ.", "ჩვენი გუნდი დაგიკავშირდებათ.",
+                     "ამ დაშვების ზეთი კატალოგში ვერ ვიპოვე.", "✅ შემოგთავაზებთ:",
+                     "🛢 5W-30 · MB 229.5"):
+            self.assertFalse(HEDGE.search(text), text)
+        script = Script(done(reply="მარაგი დააზუსტეთ მაღაზიაში."), done(reply="აი ხუნდები."))
+        result = run(service(script), "ხუნდები", dialogue={"audience": "public"})
+        self.assertEqual(result["answer"], "აი ხუნდები.")
+        self.assertEqual(len(script.requests), 2)
 
     def test_a_reply_keeps_its_lines(self):
         reply = "🚗 Camry 2015 · 2.5 ბენზინი\n\n🛢 5W-30  ·  API SN\n📏 დაახლოებით 4.4 ლ"

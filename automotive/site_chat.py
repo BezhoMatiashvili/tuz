@@ -28,7 +28,6 @@ from automotive.chat import VIN_PATTERN
 from automotive.conversations import ConversationError, ConversationStore, live_warning
 from automotive.replies import make_name
 from automotive.site_auth import ip_key, wide_key
-from automotive.site_strings import STRINGS
 
 LOGGER = logging.getLogger(__name__)
 AVAILABILITY = {"IN_STORE": "in_stock", "WITHIN_1_2_HOURS": "soon",
@@ -59,9 +58,6 @@ REASONS = {
 }
 # The confidence label a card carries already says these two: the line is not repeated.
 ECHOED = {"code": "confirmed", "name_year": "listed"}
-# The engine's warning that the stock figures behind its cards are getting old, and the
-# interface string that says so (the one the part search shows in the same state).
-STALE_WARNING, STALE_STRING = "STOCK_MAY_BE_STALE", "js.search.confirm"
 
 
 def plain(text: str) -> str:
@@ -215,19 +211,13 @@ def _car(payload: dict, hidden: Any = ()) -> str:
     return " ".join(without_codes(label, hidden).split())[:CAR_LIMIT].strip()
 
 
-def _note(payload: dict, cards: list, language: str, hidden: Any = ()) -> str:
+def _note(payload: dict, hidden: Any = ()) -> str:
     """The one caveat under a reply: the engine's own when it writes one.
 
-    The assistant engine (the one that states how a turn ended, ``outcome``) writes no
-    note. That the stock figures behind its cards are getting old it reports only as a
-    warning code, which no screen draws, so the caveat is put into words here. The older
-    engines word their notes themselves and say each once in a conversation.
+    The assistant engine writes none: a customer is not told that stock figures are getting
+    old. The older engines word their notes themselves and say each once in a conversation.
     """
-    stated = without_codes(html.unescape(str(payload.get("note") or "")), hidden)[:400]
-    warnings = payload.get("warnings")
-    if stated or not cards or not payload.get("outcome") or not isinstance(warnings, list):
-        return stated
-    return STRINGS.get(language, {}).get(STALE_STRING, "") if STALE_WARNING in warnings else ""
+    return without_codes(html.unescape(str(payload.get("note") or "")), hidden)[:400]
 
 
 def public_turn(payload: dict, catalog: Any, *, said: str = "", listed: Any = None) -> dict:
@@ -271,7 +261,7 @@ def public_turn(payload: dict, catalog: Any, *, said: str = "", listed: Any = No
         "status": str(payload.get("status") or "FAILED"),
         # The whole text, with the question it asks even where the engine kept that apart.
         "answer": without_codes(html.unescape(chat_contract.answer(payload)), hidden)[:4000],
-        "note": _note(payload, cards, language, hidden),
+        "note": _note(payload, hidden),
         "language": language,
         "car": _car(payload, hidden),
         "question": asked,

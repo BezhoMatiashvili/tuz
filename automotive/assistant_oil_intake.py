@@ -123,6 +123,9 @@ _EDITIONS = (("apisj", "apisl", "apism", "apisn", "apisp", "apisq"),
 def approval_keys(text: str) -> set[str]:
     """The approvals and standards a text names, each in one comparable spelling."""
     text = re.sub(r"long[\s-]?life[\s-]?", "LL-", text, flags=re.IGNORECASE)
+    # The makers' full names stand for the short ones their approvals are written with.
+    text = re.sub(r"volkswagen", "VW", text, flags=re.IGNORECASE)
+    text = re.sub(r"mercedes(?:[- ]benz)?", "MB", text, flags=re.IGNORECASE)
     keys = set()
     for match in _SPEC.finditer(text):
         key = re.sub(r"[^a-z0-9+]", "", match.group().casefold()).removeprefix("bmw")

@@ -388,21 +388,15 @@ class QuestionTests(unittest.TestCase):
         self.assertEqual(set(turn), TURN_KEYS)
         self.assertNotIn("private-label", json.dumps(turn, ensure_ascii=False))
 
-    def test_old_stock_is_said_when_the_engine_sends_only_its_warning(self):
-        # Found on a live walk: the assistant engine reports stock that is getting old as
-        # a warning code and writes no note, so the cards said "in stock" with no caveat.
+    def test_a_visitor_is_not_told_that_the_stock_figures_are_old(self):
         stale = engine_turn(note="", warnings=["private-warning", "STOCK_MAY_BE_STALE"])
         turn = public_turn(stale, self.catalog)
-        self.assertEqual(turn["note"], STRINGS["ka"]["js.search.confirm"])
-        self.assertEqual(public_turn({**stale, "language": "en"}, self.catalog)["note"],
-                         STRINGS["en"]["js.search.confirm"])
+        self.assertEqual(turn["note"], "")
         self.assertEqual(set(turn), TURN_KEYS)
         self.assertNotIn("STOCK_MAY_BE_STALE", json.dumps(turn, ensure_ascii=False))
-        # The engine's own note is the one caveat. A reply without parts claims no stock.
+        # A note the engine words itself still passes.
         self.assertEqual(public_turn(engine_turn(warnings=["STOCK_MAY_BE_STALE"]),
                                      self.catalog)["note"], "ფასი დაზუსტებულია.")
-        self.assertEqual(public_turn({**stale, "cards": [], "total": 0},
-                                     self.catalog)["note"], "")
         # An older engine words its notes itself and says each once in a conversation.
         self.assertEqual(public_turn(staff_turn(note="", warnings=["STOCK_MAY_BE_STALE"]),
                                      self.catalog)["note"], "")

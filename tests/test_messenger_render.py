@@ -144,15 +144,12 @@ class CardTests(unittest.TestCase):
         self.assertTrue(card_line(card(name="ზეთი SHELL HELIX", brand="Shell"), "ka")
                         .startswith("• ზეთი SHELL HELIX\n"))
 
-    def test_unknown_stock_is_said_once_under_the_parts(self):
-        cards = [card("ზეთი 1", availability="unknown"), card("ზეთი 2", availability="unknown")]
+    def test_unknown_stock_is_not_mentioned_to_the_customer(self):
+        cards = [card("ზეთი 1", availability="unknown"), card("ზეთი 2")]
         text = text_of(render(view(cards=cards, total=2), language="ka"))
-        self.assertEqual(text.count("მარაგი დააზუსტეთ მაღაზიაში."), 1)
-        self.assertNotIn("· დააზუსტეთ", text)
-        mixed = [card("ზეთი 1"), card("ზეთი 2", availability="unknown")]
-        text = text_of(render(view(cards=mixed, total=2), language="ka"))
-        self.assertIn("დააზუსტეთ მაღაზიაში", text)
+        self.assertNotIn("დააზუსტეთ", text)
         self.assertNotIn("ℹ️", text)
+        self.assertEqual(text.count("მარაგშია"), 1)  # only the part whose stock is known
 
     def test_prices_and_availability(self):
         self.assertEqual(price_text(1234.5, "ka"), f"1{NBSP}234.50{NBSP}₾")

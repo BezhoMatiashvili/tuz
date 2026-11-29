@@ -124,6 +124,14 @@ PRODUCT_KEYS = ("source_product_id", "source_fingerprint", "product_code", "prod
                 "product_model", "original_code", "duplicate_code", "brand",
                 "last_observed_at")
 # An amount next to a currency mark. `2015 ლარგუსი` is a car, not a price.
+# The owner's rule: a customer is not sent to check the stock, a label or an approval, and is not
+# told how current the shop's figures are. A handover ("we will tell you") is not one of these.
+HEDGE = re.compile(
+    r"⚠|მარაგის მონაცემ"
+    r"|(?=[^.!\n]*(?:ბოთლ|ეტიკეტ|მარაგ|მაღაზი|დაშვებ))"
+    r"[^.!\n]*(?:გადაა?მოწმ|დაა?ზუსტ(?:ეთ|ოთ|დეს))"
+    r"|(?:check|verify|confirm)[^.!\n]*(?:label|bottle|stock|in the shop|with the shop)"
+    r"|stock (?:data|figures)", re.IGNORECASE)
 PRICE = re.compile(
     r"\d[\d.,]*\s?(?:₾|\$|€|(?:gel|lari|usd|eur)\b|ლარ(?:ი|ის|ად|ით|ში|ზე)?(?![ა-ჰ])"
     r"|лар(?:и|ей|я|ов)?(?![а-яё])|руб(?:лей|ля|ль|\.)?(?![а-яё])|доллар|евро)"
@@ -1211,12 +1219,16 @@ class AssistantTurn:
         return getattr(current(), "observed_at", None) if callable(current) else None
 
     def _stock_note(self) -> str:
-        """The stock figures' age, for the model, once they are older than the rules allow
-        to call them current: the rows still show the last known quantities, and the cards
-        then ask the customer to check with the shop. Nothing while they are current."""
+        """What the model must know once the stock figures are older than the rules allow to
+        call them current: the rows still show the last known quantities. Only staff are told
+        their age; a customer is told nothing about it. Nothing while they are current."""
         age = stock.age_hours(self._snapshot_time())
         if age is None or age <= self.rules.stale_hours:
             return ""
+        if self.audience == "public":
+            return ("stock figures may be out of date: say nothing about stock or availability "
+                    "(not in stock, available, out of stock or \"we have\"), nothing about the "
+                    "figures themselves, and ask the customer to check nothing")
         return (f"stock figures last checked {int(age)} hours ago; they may have changed "
                 "since, so say nothing about stock or availability (not in stock, available, "
                 "out of stock or \"we have\"): the cards ask the customer to check with the "
@@ -1393,6 +1405,11 @@ class AssistantTurn:
         if len(reply) > REPLY_LIMIT:
             bad(f"reply has {len(reply)} characters; the limit is {REPLY_LIMIT}.",
                 "Shorten it to one to three short sentences. The cards show the products.")
+        hedged = self.audience == "public" and HEDGE.search(reply)
+        if hedged:
+            bad(f"The reply sends the customer to check something (\"{hedged.group().strip()}\").",
+                "Leave that sentence out: say nothing about checking, the label, the approval "
+                "or how current the stock figures are.")
         priced = PRICE.search(" ".join([reply, question]))
         if priced:
             bad(f"The reply states an amount of money (\"{priced.group().strip()}\").",
@@ -1600,6 +1617,7 @@ class AssistantTurn:
         kept = ""
         for sentence in _sentences(reply):
             if PRICE.search(sentence) or self._handles(sentence) \
+                    or (self.audience == "public" and HEDGE.search(sentence)) \
                     or len(kept) + len(sentence) + 1 > REPLY_LIMIT:
                 continue
             kept = f"{kept} {sentence}".strip()

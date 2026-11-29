@@ -1108,7 +1108,7 @@ await test('nothing found, or a part to ask the shop about, adds the ways out of
   const steps = newest().querySelector('.next').children;
   assert.deepEqual(labels(steps), ['უკანა ხუნდებიც', 'ჰაერის ფილტრი', 'Call'], 'with parts listed the search is not offered');
   assert.equal(steps[2].href, `tel:${PHONE}`);
-  assert.deepEqual(labels(newest().querySelectorAll('.card__stock')), ['In stock', 'Out of stock', 'Ask the shop']);
+  assert.deepEqual(labels(newest().querySelectorAll('.card__stock')), ['In stock', 'Out of stock'], 'an unknown stock is not shown');
   assert.equal(newest().querySelectorAll('.card')[1].dataset.availability, 'unavailable');
   // Without a phone number there is simply no link.
   dialog.removeAttribute('data-phone');
@@ -1659,7 +1659,7 @@ await test('markup from the server is shown as text and never becomes elements',
   await ask('more', reply({ cards: [{ name: 'x', fits: '', brand: '', price: null, availability: hostile, group: '', reason: '', confidence: hostile }], total: 1 }));
   const row = newest().querySelector('.card');
   assert.equal(row.dataset.availability, 'unknown');
-  assert.equal(row.querySelector('.card__stock').textContent, 'Ask the shop');
+  assert.equal(row.querySelector('.card__stock'), null);
   assert.equal(row.querySelector('.card__fit'), null);
   assert.equal(row.querySelector('.card__why'), null);
 });
