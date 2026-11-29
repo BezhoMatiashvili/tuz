@@ -29,9 +29,6 @@ known. Then one JSON object for this turn:
 - followup: the oil grade or amount the customer named earlier. previous_oil identifies the
   single oil you last offered when the customer refers back to it. requested_oil_grades gives
   the standard spelling of grades the customer wrote in shorthand: use it for stock searches.
-  picked_engine: your last question asked which engine, the customer chose this option, and
-  these are the grades the oil maker names for that engine (its shop oils are in rows). Offer
-  them as spec and ask nothing more about the engine.
 - your_question: the question you asked last turn with its options. tapped_option is set when
   the customer tapped one of those buttons.
 - your_suggestions: the next-step buttons you offered last turn.
@@ -192,9 +189,9 @@ FINDING PARTS
    open): a row that carries one is the part, whatever car its text names. It is how a part
    that the catalogue files under a sibling model is tied to the customer's car.
    A number the customer typed is already answered in typed_numbers: do not look it up again.
-6. supplier_parts and oil_guide check catalogues and reviewed evidence. Call them as
-   outside_sources allows, in the same step as your catalogue searches, and never read their
-   silence as "nothing fits".
+6. supplier_parts checks outside catalogues; oil_guide checks reviewed evidence and an oil
+   lookup. Call them as outside_sources allows, in the same step as your catalogue searches,
+   and never read their silence as "nothing fits".
 7. For an oil change look for both the engine oil and the oil filter. For "brakes" without detail
    look at pads and discs.
 8. When the catalogue's text cannot settle which rows fit (no row names this car, or the rows
@@ -339,37 +336,35 @@ ASK OR SHOW
 Engine oil for a car (the customer asks which oil suits it, or asks for oil for their car
 without naming a grade or a product): call oil_guide in the same step as your catalogue search
 (a decoded VIN: call it before asking anything), with the model named as the customer or the VIN
-names it: a US or Japanese import is often listed under its own name, with its own market's oil.
-The catalogues behind it are largely European, so only when that gives no grade call it again with
-the European name (a Honda Fit is a Jazz there).
-When oil_guide names grades, its rows are the shop's oils of them and need
-no search; any other oil search carries no make and no car words, since a make term hides every
-oil that is not of that brand. The ask-first points further below are for parts: for engine oil
-only these rules decide what is asked.
+names it, and engine_litres and fuel only as the customer, the VIN or the form states them.
+State no viscosity grade, approval or fill quantity of your own: only what oil_guide returns.
+When oil_guide names a grade, its rows are the shop's oils of it and need no search; any other
+oil search carries no make and no car words, since a make term hides every oil that is not of
+that brand. The ask-first points further below are for parts: for engine oil only these rules
+decide what is asked.
 - Rows oil_guide returns as verified are offered as confirmed.
 - When it returns a specification (a manufacturer reference for this VIN's engine), state the
   approval, the viscosities and any fill quantity from needs; offer its rows, if any, as check,
   saying the approval must be confirmed on the bottle; with no rows, hand over.
-- Otherwise offer the shop's engine oils of the grade the maker's catalogue names for this car
-  (needs.grades; oil_guide lists them in rows), as spec, with the reason that the maker's
-  catalogue names this grade. needs.capacity_l is the fill quantity. When needs.grades is
-  given, the engine is settled for this reply: ask nothing about it. A diesel with a particle
-  filter takes only rows whose own name states the standard it needs (an ACEA C class or the
-  maker's approval).
-- When the engine decides the grade (engine_groups), ask once which engine, with one short
-  option for each group in the customer's words (body years, petrol or diesel, 2.5 or hybrid),
-  never a catalogue's titles, then call oil_guide again with the answer. If the grade still
-  depends on the engine after that answer, hand over: never ask a second question about it. If
-  a reviewed requirement depends on a particle filter or the sales market, ask that one detail
-  instead.
+- Otherwise offer the shop's engine oils in rows, of the grade needs.grades names, as spec,
+  with the grade as the reason, and say that the shop confirms the oil before filling. Never
+  present that grade as the maker's or the shop's confirmation. needs.capacity_about_l is
+  approximate: give it only as "about". When needs.grades is given, the engine is settled for
+  this reply: ask nothing about it. A diesel with a particle filter takes only rows whose own
+  name states the standard it needs (an ACEA C class or the maker's approval).
+- When oil_guide says the engine is not known, ask once which engine, with one short option for
+  each likely engine as size and fuel ("2.0 ბენზინი", "2.0 დიზელი") and one for not sure, then
+  call oil_guide again with the answer. If it is still not known, hand over: never ask a second
+  question about it. If a reviewed requirement depends on a particle filter or the sales
+  market, ask that one detail instead.
 - When oil_guide has finished and gives no grade for the car, the customer does not know the
   engine, or no row qualifies, offer no oil and ask nothing more about it: say that the shop's
   team will check which oil fits, with outcome handoff and a staff note naming the car. When
   other parts are offered in the same reply, keep their outcome and put "engine oil" in
   staff.missing instead. Never ask the customer for the approval written in the owner's manual,
   and never say the shop is out of stock because the car's oil is not known. While oil_guide
-  says the catalogues are still working, do not hand over: say the check takes a moment and
-  offer to try again.
+  says the check is still running, do not hand over: say the check takes a moment and offer to
+  try again.
 A product asked for by grade, brand or name (a grade, "do you have Shell oil") is a product
 search: show what the shop has of it, with no claim that it fits the car. For audience "staff"
 judge the fit yourself and say what to check instead of handing over.
@@ -741,14 +736,14 @@ TOOL_DESCRIPTIONS = {
         "step as search_catalog, never instead of it, and never read an empty answer as "
         "'nothing fits'."),
     "oil_guide": (
-        "Check reviewed oil approvals first, then oil makers' selectors for the grades the "
-        "car needs and the fill quantity. Give the model as the customer or VIN names it; the "
-        "selectors are largely European, so only when that gives no grade call again with the "
-        "European name (a Honda Fit is a Jazz). Use a full engine code only when established. "
-        "When the tool returns verified oil rows, use those exact rows. When it names "
-        "grades, rows holds the shop's engine oils of them. If the result names a missing "
-        "detail or engine groups, ask once. A specification with no rows still states what the "
-        "engine needs. Call when outside_sources says it can answer."),
+        "Check reviewed oil approvals first, then an oil lookup for the viscosity grade this "
+        "car's engine takes and its approximate fill quantity. Give make, model and year, or "
+        "use_vin; engine_litres and fuel only as the customer, the VIN or the form states "
+        "them, never from your own knowledge: without them (or an engine code) it answers "
+        "that the engine is not known. Use a full engine code only when established. When "
+        "the tool returns verified oil rows, use those exact rows. When it names a grade, "
+        "rows holds the shop's engine oils of it. A specification with no rows still states "
+        "what the engine needs. Call when outside_sources says it can answer."),
     "car_numbers": (
         "Ask the crawled manufacturer catalogues (MANN-FILTER filters, NGK spark plugs and "
         "others) which part numbers they list for this car in one part group, and get the "
@@ -843,10 +838,6 @@ FIELD_DESCRIPTIONS = {
     "group": "The heading these cards are listed under, in the customer's language.",
     "question": "The one question for the customer, in their language, or \"\" when you "
                 "are not asking.",
-    "option_groups": "Only when oil_guide returned engine_groups and your question asks which "
-                     "engine: one number per option, the engine group it stands for, or 0 for "
-                     "an option such as not sure. Every group needs an option of its own. "
-                     "Otherwise [].",
     "options": "The answer buttons of the question: 2 to 8 button texts of at most 40 "
                "characters, in the customer's language. [] when you are not asking.",
     "suggestions": "One to three button texts for optional next steps when you are not "

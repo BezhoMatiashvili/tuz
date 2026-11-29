@@ -24,7 +24,7 @@ from automotive.api import ConversationTurn, clamp_turn
 from automotive.assistant_tools import (
     FILTER_GROUPS,
     OIL_GROUPS,
-    OIL_QUERY,
+    OIL_SOURCE,
     SUPPLIER_GROUPS,
     supplier_query,
     tool_definitions,
@@ -125,6 +125,20 @@ class Search:
         return {"search_id": identifier, **copy.deepcopy(self.snapshot)}
 
 
+class Oil:
+    """The oil lookup: one answer for every car, and the car facts it was asked about."""
+
+    def __init__(self, grade="5W-30", status="answered", capacity=4.4, standards=("API SN",)):
+        self.calls: list[dict] = []
+        self.answer = {"status": status} if status != "answered" else {
+            "status": status, "grade": grade, "standards": list(standards),
+            "capacity_l": capacity}
+
+    def ask(self, car, wait):
+        self.calls.append(dict(car))
+        return dict(self.answer)
+
+
 class Script:
     """The model: replies in order. A callable step builds its reply from the request."""
 
@@ -214,7 +228,8 @@ def done(**values):
     return says(use("finish", finish(**values)))
 
 
-def service(script=None, *, rows=ROWS, repository=None, rules=None, vin=None, **settings):
+def service(script=None, *, rows=ROWS, repository=None, rules=None, vin=None, oil=None,
+            **settings):
     options = {"chat_engine": "assistant", "anthropic_api_key": SECRET,
                "vin_hmac_key": "h" * 32, **settings}
     client = SimpleNamespace(messages=SimpleNamespace(create=script.create)) if script else None
@@ -222,6 +237,8 @@ def service(script=None, *, rows=ROWS, repository=None, rules=None, vin=None, **
                        client, rules=rules)
     chat.catalog_store = CatalogStore("", chat.rules)
     chat.catalog_store.replace(Catalog.from_rows(rows, chat.rules))
+    if oil is not None:
+        chat.assistant_extras = {"oil": oil}
     return chat
 
 
@@ -783,8 +800,9 @@ class ToolTests(unittest.TestCase):
             query = supplier_query(group)
             self.assertEqual(category_for_query(query), group)
             self.assertTrue(categories_for(query) or VINSearchCoordinator._scope(query), group)
-        self.assertEqual(category_for_query(OIL_QUERY), "engine_oil")
-        self.assertTrue(set(FILTER_GROUPS) | set(OIL_GROUPS) <= set(SUPPLIER_GROUPS))
+        self.assertTrue(set(FILTER_GROUPS) <= set(SUPPLIER_GROUPS))
+        # Engine oil is oil_guide's alone: no outside catalogue is asked about it.
+        self.assertFalse(set(OIL_GROUPS) & set(SUPPLIER_GROUPS))
         enum = tool_definitions()[3]["input_schema"]["properties"]["part_group"]["enum"]
         self.assertEqual(enum, list(SUPPLIER_GROUPS))
 
@@ -1145,50 +1163,124 @@ class ToolTests(unittest.TestCase):
                          ["OE 04465-33450 (Brake Pad Set)"])
         self.assertEqual(content["supplier_numbers"], 2)
 
-    def test_oil_guide_summarises_the_selectors(self):
-        def report(provider, grade, litres, code):
-            return {"provider": provider, "status": "PROVISIONAL", "engine_code": code,
-                    "vehicle_label": "TOYOTA Camry 2015", "candidates": [],
-                    "items": [{"kind": "oil", "component": "ENGINE", "capacity": litres,
-                               "product_name": f"Helix Ultra {grade}", "viscosity": grade,
-                               "product_code": "550046", "approvals": ["API SN"]}]}
-
-        agreed = Search(fluids=[report("Shell", "0W-20", "4.4", "2AR-FE"),
-                                report("Pakelo", "0W-20", "4.4", "2AR-FE")],
-                        sources=[{"source_id": "shell", "status": "OK", "count": 1}])
+    def test_oil_guide_offers_the_shops_oils_of_the_looked_up_grade(self):
+        oil = Oil()
         script = Script(
-            says(use("oil_guide", car(make="Toyota", model="Camry", year=2015))),
-            done(products=[product("r1", evidence="5W-30", group="ძრავის ზეთი")]))
-        result = run(service(script), "ზეთი Camry 2015",
-                     search_service=agreed, dialogue={"memory": {"handles": {"r1": "p5"}}})
-        self.assertEqual((result["status"], len(result["cards"])), ("OK", 1))  # the model's own
+            says(use("oil_guide", car(make="Toyota", model="Camry", year=2015,
+                                      engine_litres=2.5, fuel="petrol"))),
+            done(products=[product("r1", confidence="spec", evidence="5W-30",
+                                   group="ძრავის ზეთი")], outcome="offered"))
+        result = run(service(script, oil=oil), "Camry 2015 2.5 ბენზინი, ზეთი")
         content, is_error = tool_results(script.requests[1])[0]
-        self.assertEqual((content["status"], is_error), ("answered", False))
-        self.assertIn("lists no engine oil of them", content["note"])  # none is a 0W-20
+        self.assertEqual((content["status"], is_error), ("answered", False), content)
         self.assertEqual(content["needs"], {
-            "grades": ["0W-20"], "capacity_l": 4.4, "engine_code": "2AR-FE",
-            "sources": ["Shell", "Pakelo"], "approvals": ["API SN"],
-            "products": ["Helix Ultra 0W-20"]})
-        self.assertEqual(agreed.started[0][:2], (None, "engine oil"))
-        self.assertEqual(result["requirements"], {
-            "grades": ["0W-20"], "capacity_l": 4.4, "engine_code": "2AR-FE",
-            "sources": ["Shell", "Pakelo"]})
-        self.assertIn("550046", result["memory"]["sourced"])
+            "grades": ["5W-30"], "sources": [OIL_SOURCE], "approvals": ["API SN"],
+            "capacity_about_l": 4.4})
+        self.assertEqual([item[1] for item in content["rows"]], ["ძრავის ზეთი 5W-30 4L"])
+        self.assertIn("the shop confirms the oil before filling", content["note"])
+        self.assertEqual(oil.calls, [{"make": "Toyota", "model": "Camry", "model_year": 2015,
+                                      "displacement_l": 2.5, "fuel": "petrol"}])
+        # An approximate quantity never reaches the staff page as a requirement.
+        self.assertEqual(result["requirements"],
+                         {"grades": ["5W-30"], "sources": [OIL_SOURCE]})
+        content, _ = self.one(
+            "oil_guide", car(make="Toyota", model="Camry", year=2015, engine_litres=2.5,
+                             fuel="petrol"),
+            chat=service(oil=Oil(grade="0W-20")), message="Camry 2015 2.5 ბენზინი")
+        self.assertNotIn("rows", content)
+        self.assertIn("lists no engine oil of this grade", content["note"])
 
-        split = Search(fluids=[report("Shell", "0W-20", "4.4", "2AR-FE"),
-                               report("Pakelo", "5W-30", "6.1", "2GR-FE"),
-                               {"provider": "Fuchs", "status": "CONFLICTED", "items": [],
-                                "candidates": ["Camry 2.5 (P)", "Camry 3.5 V6 (P)"]}])
-        content, is_error = self.one("oil_guide", car(make="Toyota", model="Camry", year=2015),
-                                     search_service=split)
-        self.assertEqual(content["status"], "sources_disagree")
-        self.assertEqual([item["grades"] for item in content["variants"]],
-                         [["0W-20"], ["5W-30"]])
-        self.assertEqual(content["engine_variants"], ["Camry 2.5 (P)", "Camry 3.5 V6 (P)"])
-        self.assertNotIn("needs", content)
-        content, _ = self.one("oil_guide", car(make="Toyota", model="Camry", year=2015),
-                              search_service=Search())
+    def test_oil_guide_says_when_the_lookup_gave_nothing_or_is_still_running(self):
+        asked = car(make="Toyota", model="Camry", year=2015, engine_litres=2.5, fuel="petrol")
+        for audience, expected in (("public", True), ("staff", False)):
+            content, _ = self.one("oil_guide", asked, chat=service(oil=Oil(status="failed")),
+                                  message="Camry 2015 2.5 ბენზინი",
+                                  dialogue={"audience": audience})
+            self.assertEqual(content["status"], "no_answer")
+            self.assertEqual("handoff" in content["note"], expected, audience)
+        content, _ = self.one("oil_guide", asked, chat=service(oil=Oil(status="pending")),
+                              message="Camry 2015 2.5 ბენზინი")
+        self.assertEqual(content["status"], "still_running")
+        self.assertIn("Do not hand over", content["note"])
+        # Without the service the tool answers that it has nothing.
+        content, _ = self.one("oil_guide", asked, message="Camry 2015 2.5 ბენზინი")
         self.assertEqual(content["status"], "no_answer")
+
+    def test_oil_is_not_looked_up_for_an_engine_nobody_gave(self):
+        for message, named in (("Camry 2015 ზეთი", {}),
+                               # A size or a code only the model supplies decides nothing.
+                               ("Camry 2015 ზეთი", {"engine_litres": 2.5, "fuel": "petrol"}),
+                               ("Camry 2015 ზეთი", {"engine_code": "2AR-FE"}),
+                               ("Camry 2015 2.5 ზეთი", {"engine_litres": 2.5}),
+                               # Nor does a fuel only the model supplies.
+                               ("Camry 2015 2.5 ზეთი",
+                                {"engine_litres": 2.5, "fuel": "petrol"})):
+            oil = Oil()
+            content, _ = self.one("oil_guide",
+                                  car(make="Toyota", model="Camry", year=2015, **named),
+                                  chat=service(oil=oil), message=message)
+            self.assertEqual((content["status"], oil.calls), ("engine_ambiguous", []), named)
+            self.assertIn("Ask once which engine", content["note"])
+        for size in ("2.5", "2,5", "2500"):
+            oil = Oil()
+            self.one("oil_guide", car(make="Toyota", model="Camry", year=2015,
+                                      engine_litres=2.5, fuel="petrol"),
+                     chat=service(oil=oil), message=f"Camry 2015 {size} ბენზინი")
+            self.assertEqual(len(oil.calls), 1, size)
+
+    def test_a_vin_car_is_looked_up_with_the_decoders_facts_and_no_vin(self):
+        oil = Oil()
+        content, _ = self.one("oil_guide", car(use_vin=True), chat=service(oil=oil),
+                              message=f"{VIN} ზეთი", vin=VIN)
+        self.assertEqual(content["status"], "answered", content)
+        self.assertEqual((oil.calls[0]["model"], oil.calls[0]["displacement_l"],
+                          oil.calls[0]["fuel"]), ("Camry", "2.5", "Gasoline"))
+        self.assertNotIn(VIN, json.dumps(oil.calls))
+
+    def test_the_engine_the_customer_names_comes_before_the_vins(self):
+        decoded = Vin({"make": "TOYOTA", "model": "Camry", "model_year": 2015,
+                       "displacement_l": "2.500000", "fuel": "Gasoline", "trim": "XLE",
+                       "engine_model": "2AR-FE", "engine_code": None})
+        oil = Oil()
+        script = Script(says(use("oil_guide", car(use_vin=True, engine_litres=2.0,
+                                                  fuel="petrol"))), done())
+        chat = service(script, oil=oil, vin=decoded)
+        first = run(chat, f"{VIN} ძრავი 2.0 დგას, ზეთი მინდა", vin=VIN)
+        self.assertEqual((oil.calls[0]["displacement_l"], oil.calls[0]["fuel"]), (2.0, "petrol"))
+        for factory_only in ("engine_model", "trim"):
+            self.assertNotIn(factory_only, oil.calls[0])
+        # A later question that names no engine is still about the named one.
+        again = Script(says(use("oil_guide", car(use_vin=True))), done())
+        run(service(again, oil=oil, vin=decoded), "რამდენი ლიტრი?", vin=VIN,
+            dialogue={"memory": first["memory"]})
+        self.assertEqual(oil.calls[1]["displacement_l"], 2.0)
+
+    def test_a_fuel_the_model_made_up_does_not_replace_the_vins(self):
+        diesel = Vin({"make": "TOYOTA", "model": "Camry", "model_year": 2015,
+                      "displacement_l": "2.200000", "fuel": "Diesel", "engine_code": None})
+        oil = Oil()
+        content, _ = self.one("oil_guide", car(use_vin=True, fuel="petrol"),
+                              chat=service(oil=oil, vin=diesel), message=f"{VIN} ზეთი",
+                              vin=VIN)
+        self.assertEqual(content["status"], "answered", content)
+        self.assertEqual(oil.calls[0]["fuel"], "Diesel")
+        for named in ("benzini", "ბენზინი", "дизель", "2.2 CRDi", "dizeli"):
+            oil = Oil()
+            fuel = "petrol" if named in ("benzini", "ბენზინი") else "diesel"
+            self.one("oil_guide", car(make="Toyota", model="Camry", year=2015,
+                                      engine_litres=2.2, fuel=fuel),
+                     chat=service(oil=oil), message=f"Camry 2015 2.2 {named}")
+            self.assertEqual(len(oil.calls), 1, named)
+
+    def test_supplier_parts_is_never_asked_about_engine_oil(self):
+        for group in OIL_GROUPS:
+            federation = Search()
+            content, is_error = self.one(
+                "supplier_parts",
+                {"part_group": group, **car(make="Toyota", model="Camry", year=2015)},
+                search_service=federation)
+            self.assertTrue(is_error, content)
+            self.assertEqual(federation.started, [])
 
     def test_oil_guide_verifies_exact_sku_only_after_rechecking_catalog_identity(self):
         vehicle = {"make": "Toyota", "model": "Camry", "model_year": 2015,
@@ -1229,17 +1321,13 @@ class ToolTests(unittest.TestCase):
                                      engine_code="2AR-FE"))),
             done(),
         )
-        selectors = Search()
-        run(service(guessed, repository=OilRepository()), "Camry 2015 ზეთი",
-            search_service=selectors)
+        oil = Oil()
+        run(service(guessed, repository=OilRepository(), oil=oil), "Camry 2015 ზეთი")
         content, is_error = tool_results(guessed.requests[1])[0]
         self.assertFalse(is_error)
-        # A code the customer never typed verifies nothing and narrows nothing, and the
-        # catalogues are still asked.
-        self.assertNotEqual(content["status"], "verified")
+        # A code the customer never typed verifies nothing and looks nothing up.
+        self.assertEqual((content["status"], oil.calls), ("engine_ambiguous", []))
         self.assertNotIn("rows", content)
-        self.assertEqual(len(selectors.started), 1)
-        self.assertNotIn("engine_code", selectors.started[0][3])
 
     def test_oil_and_filter_quote_uses_pack_count_and_current_stock(self):
         rows = [dict(item) for item in ROWS]
@@ -1282,38 +1370,43 @@ class ToolTests(unittest.TestCase):
                  reply="ეს არის ზეთი და ფილტრი.", outcome="offered",
                  oil_quote={"oil_id": "r5", "filter_id": "r4", "litres": 5}),
         )
-        search_source = Search()
-        result = run(service(next_turn, rows=rows), "და ფილტრით ჯამში?",
-                     dialogue={"memory": first["memory"]}, search_service=search_source)
+        oil = Oil()
+        result = run(service(next_turn, rows=rows, oil=oil), "და ფილტრით ჯამში?",
+                     dialogue={"memory": first["memory"]})
         focus = context_of(next_turn.requests[0])["followup"]
         self.assertEqual((focus["oil_grade"], focus["oil_litres"], focus["previous_oil"]),
                          ("5W-30", 5, "r5"))
-        self.assertEqual(search_source.started[0][3]["engine_code"], "2AR-FE")
+        self.assertEqual(oil.calls[0]["engine_code"], "2AR-FE")
+        self.assertNotIn("oil_engine", focus)
         self.assertIn("212.00 ₾", result["answer"])
 
         switch = Script(says(use("oil_guide", car())), done())
-        switched = Search()
-        changed = run(service(switch, rows=rows), "და Honda Accord 2017-ზე?",
-                      dialogue={"memory": result["memory"]}, search_service=switched)
+        switched = Oil()
+        changed = run(service(switch, rows=rows, oil=switched), "და Honda Accord 2017-ზე?",
+                      dialogue={"memory": result["memory"]})
         context = context_of(switch.requests[0])
         self.assertNotIn("rows", context)
         self.assertNotIn("oil_grade", context.get("followup", {}))
-        self.assertEqual(switched.started[0][3]["model"], "Accord")
+        # The Camry's engine is not the Accord's: nothing is looked up for it.
+        content, _ = tool_results(switch.requests[1])[0]
+        self.assertEqual((content["status"], switched.calls), ("engine_ambiguous", []))
         self.assertNotIn("engine_code", changed["memory"]["followup"]["vehicle"])
 
-    def test_engine_clarification_uses_selector_choices_and_remembers_the_tap(self):
+    def test_staff_pick_an_engine_among_the_sources_titles_and_the_tap_is_remembered(self):
         source = Search(fluids=[{
-            "provider": "Shell", "status": "CONFLICTED",
+            "provider": "Brembo", "status": "CONFLICTED",
+            "clarification": "Several Brembo engines fit this car.",
             "candidates": ["Camry 2.5 (2AR-FE)", "Camry 3.5 (2GR-FE)"],
         }])
-        first = Script(says(use("oil_guide", car())),
-                       done(reply="ზეთის შერჩევა ძრავზეა დამოკიდებული.",
+        pads = use("supplier_parts", {"part_group": "brake_pads", **car()})
+        first = Script(says(pads),
+                       done(reply="ხუნდები ძრავზეა დამოკიდებული.",
                             question="რომელი ძრავია?", options=["პირველი", "მეორე"],
                             outcome="asked"))
-        asked = run(service(first), "Toyota Camry 2015 ზეთი", search_service=source)
+        asked = run(service(first), "Toyota Camry 2015 ხუნდები", search_service=source)
         self.assertEqual(asked["quick_replies"],
                          ["Camry 2.5 (2AR-FE)", "Camry 3.5 (2GR-FE)", "არ ვიცი"])
-        second = Script(says(use("oil_guide", car())), done())
+        second = Script(says(pads), done())
         chosen = Search()
         run(service(second), "Camry 3.5 (2GR-FE)", search_service=chosen,
             dialogue={"memory": asked["memory"], "choice": 2, "pending": asked["pending"]})
@@ -1797,7 +1890,7 @@ class ButtonTests(unittest.TestCase):
                          ["უკანა ხუნდები", "დისკები"])
         schema = tool_definitions()[-1]["input_schema"]["properties"]
         self.assertEqual(list(schema), ["language", "car_label", "products", "oil_quote",
-                                        "question", "options", "option_groups", "suggestions",
+                                        "question", "options", "suggestions",
                                         "reply", "notes", "outcome", "staff"])
         self.assertEqual((schema["question"]["type"], schema["options"]["items"],
                           schema["suggestions"]["items"]),
@@ -2235,7 +2328,7 @@ class SpeedTests(unittest.TestCase):
         federation._external = {"shell": (object(), True), "jsfilter": (object(), True)}
         federation._catalog = None
         federation.motorium_enabled = False
-        first = run(service(script), "Camry 2015 ზეთი", search_service=federation)
+        first = run(service(script, oil=Oil()), "Camry 2015 ზეთი", search_service=federation)
         sent = context_of(script.requests[0])
         self.assertEqual(sent["outside_sources"], {
             "supplier_parts": "cannot answer in this turn", "oil_guide": "can answer",
@@ -2249,7 +2342,7 @@ class SpeedTests(unittest.TestCase):
         self.assertEqual(sent["language_so_far"], "ka")
         # A federation that does not say what it has is asked whatever the model wants.
         script = Script(done())
-        run(service(script), "ზეთი")
+        run(service(script, oil=Oil()), "ზეთი")
         self.assertEqual(context_of(script.requests[0])["outside_sources"], {
             "supplier_parts": "any part group", "oil_guide": "can answer",
             "car_numbers": "cannot answer in this turn", "research": "cannot answer in this turn",
@@ -2923,25 +3016,11 @@ class OilFindingTests(unittest.TestCase):
                          ["o9"], result["diagnostics"]["corrections"])
         self.assertEqual(len(script.requests), 1)
 
-    def test_catalogues_agree_on_a_shared_grade(self):
-        def report(provider, grades, **extra):
-            return {"provider": provider, "status": "PROVISIONAL", "candidates": [],
-                    "items": [{"kind": "oil", "product_name": f"{provider} {grade}",
-                               "viscosity": grade, "product_code": "550046", "approvals": [],
-                               **extra} for grade in grades]}
-
-        source = Search(fluids=[report("Shell", ["0W-20", "5W-30"], capacity="4.4"),
-                                report("Fuchs", ["0W-20"])])
-        script = Script(says(use("oil_guide", car(make="Toyota", model="Camry", year=2015))),
-                        done())
-        run(service(script), "Camry 2015 ზეთი", search_service=source)
-        content, _ = tool_results(script.requests[1])[0]
-        self.assertEqual((content["status"], content["needs"]["grades"]), ("answered", ["0W-20"]))
-        self.assertEqual(content["needs"]["capacity_l"], 4.4)
-
 
 class OilGuideRowsTests(unittest.TestCase):
-    """The catalogues name the grade; the tool answers with the shop's own oils of it."""
+    """The lookup names the grade; the tool answers with the shop's own oils of it."""
+
+    ASKED = car(make="Toyota", model="Camry", year=2015, engine_litres=2.5, fuel="petrol")
 
     @classmethod
     def setUpClass(cls):
@@ -2951,339 +3030,80 @@ class OilGuideRowsTests(unittest.TestCase):
                         oil["brand"].upper(), "", "", "40", "2", "0")
                     for number, oil in enumerate(names)]
 
-    def guide(self, *fluids):
-        script = Script(says(use("oil_guide", car(make="Toyota", model="Camry", year=2015))),
-                        done())
-        run(service(script, rows=self.rows), "Toyota Camry 2015 რომელი ზეთი უხდება?",
-            search_service=Search(fluids=list(fluids)))
+    def turn(self, message, asked, oil, *, memory=None, choice=None, finish=None,
+             audience="public"):
+        """One turn that looks the oil up: its tool result and memory."""
+        script = Script(says(use("oil_guide", asked)), done(**(finish or {})))
+        dialogue = {"audience": audience, "memory": memory or {}}
+        if choice:
+            dialogue["choice"] = choice
+        result = run(service(script, rows=self.rows, oil=oil), message, dialogue=dialogue)
         content, error = tool_results(script.requests[1])[0]
         self.assertFalse(error, content)
-        return content
-
-    @staticmethod
-    def engines(provider, *groups, **extra):
-        return {"provider": provider, "status": "CONFLICTED", "items": [],
-                "candidates": [engine for _, engines in groups for engine in engines],
-                "grade_groups": [{"grades": grades, "engines": engines}
-                                 for grades, engines in groups], **extra}
-
-    def test_a_grade_every_engine_takes_is_answered_with_the_shops_oils(self):
-        content = self.guide(self.engines("Shell", (["0W-20"], ["Camry 2.5", "Camry 3.5"])),
-                             {"provider": "Fuchs", "status": "CONFLICTED", "items": [],
-                              "candidates": ["Camry 2.5", "Camry 3.5"]})
-        self.assertEqual((content["status"], content["needs"]["grades"]), ("answered", ["0W-20"]))
-        offered = [item[1] for item in content["rows"]]
-        self.assertTrue(offered)
-        for name in offered:
-            self.assertIn("0W20", name.replace("-", ""))
-        self.assertNotIn("engine_variants", content)
-
-    def test_engines_that_take_different_grades_are_the_one_question(self):
-        content = self.guide(self.engines("Shell", (["0W-20"], ["Camry 2.5"]),
-                                          (["5W-30"], ["Camry 3.5"])))
-        self.assertEqual(content["status"], "engine_ambiguous")
-        self.assertEqual([group["grades"] for group in content["engine_groups"]],
-                         [["0W-20"], ["5W-30"]])
-        self.assertNotIn("rows", content)
+        return content, result["memory"]
 
     def test_a_named_grade_brings_rows_though_a_make_search_finds_none(self):
         script = Script(says(use("search_catalog", search(["TOYOTA"], ["CAMRY"],
                                                           ["ძრავის ზეთი"]))), done())
         run(service(script, rows=self.rows), "Toyota Camry 2015 ზეთი")
         self.assertEqual(tool_results(script.requests[1])[0][0]["total"], 0)
-        content = self.guide({"provider": "Shell", "status": "PROVISIONAL", "items": [
-            {"kind": "oil", "product_name": "Helix Ultra 5W-30", "viscosity": "5W-30",
-             "product_code": "550046", "capacity": "4.4", "approvals": []}]})
+        content, _ = self.turn("Toyota Camry 2015 2.5 ბენზინი", self.ASKED, Oil("0W-20"))
         self.assertEqual(content["status"], "answered")
         self.assertGreater(len(content["rows"]), 10)
-        self.assertEqual(content["needs"]["capacity_l"], 4.4)
+        for item in content["rows"]:
+            self.assertIn("0W20", item[1].replace("-", ""))
 
-
-    def test_shell_comes_first_over_its_backups(self):
-        pakelo = {"provider": "Pakelo", "status": "PROVISIONAL", "items": [
-            {"kind": "oil", "product_name": "Krypton 5W-30", "viscosity": "5W-30"}]}
-        fuchs = {"provider": "Fuchs", "status": "CONFLICTED", "items": [],
-                 "candidates": ["Jazz 1.2", "Jazz 1.4"]}
-        content = self.guide(self.engines("Shell", (["0W-30"], ["Jazz 1.3"])), pakelo, fuchs)
-        self.assertEqual((content["status"], content["needs"]["grades"]), ("answered", ["0W-30"]))
-        content = self.guide(self.engines("Shell", (["0W-20"], ["Camry 2.5"]),
-                                          (["5W-30"], ["Camry 3.5"])), pakelo)
+    def ask_engine(self, oil):
+        """The first turn: the engine is unknown and the customer is asked."""
+        question = {"reply": "ერთი დეტალი.", "question": "რომელი ძრავია?",
+                    "options": ["2.5 ბენზინი", "2.5 ჰიბრიდი", "არ ვიცი"], "outcome": "asked"}
+        content, memory = self.turn("Toyota Camry 2018 ზეთი",
+                                    car(make="Toyota", model="Camry", year=2018), oil,
+                                    finish=question)
         self.assertEqual(content["status"], "engine_ambiguous")
-        self.assertEqual([group["grades"] for group in content["engine_groups"]],
-                         [["0W-20"], ["5W-30"]])
+        return memory
 
-    def test_one_grade_for_petrol_and_diesel_still_asks_which(self):
-        report = self.engines("Shell", (["0W-30"], ["X5 35 i (P)", "X5 30 d (D)"]))
-        report["grade_groups"][0]["fuels"] = ["diesel", "petrol"]
-        content = self.guide(report)
-        self.assertEqual(content["status"], "engine_ambiguous")
-        self.assertIn("petrol or diesel", content["note"])
-        self.assertNotIn("rows", content)
-        report["grade_groups"][0]["fuels"] = ["diesel"]
-        self.assertEqual(self.guide(report)["status"], "answered")
+    ENGINE = car(make="Toyota", model="Camry", year=2018, engine_litres=2.5, fuel="petrol")
+
+    def test_a_tapped_engine_is_looked_up_even_when_only_its_number_is_sent(self):
+        for message, choice in (("1", 1), ("2.5 ბენზინი", 1), ("2.5 ბენზინი", None),
+                                ("2,5 ბენზინი", None)):
+            oil = Oil()
+            memory = self.ask_engine(oil)
+            content, memory = self.turn(message, self.ENGINE, oil, memory=memory, choice=choice)
+            self.assertEqual((content["status"], len(oil.calls)), ("answered", 1), message)
+        self.assertEqual(memory["followup"]["oil_engine"]["displacement_l"], 2.5)
+        # A follow-up that names no engine reuses it.
+        content, _ = self.turn("რამდენი ლიტრი სჭირდება?", car(), oil, memory=memory)
+        self.assertEqual(content["status"], "answered")
+        self.assertEqual(oil.calls[1]["displacement_l"], 2.5)
+        self.assertEqual(oil.calls[1]["fuel"], "petrol")
 
     def test_an_engine_asked_about_once_is_then_handed_over(self):
-        source = Search(fluids=[self.engines("Shell", (["0W-16"], ["Camry 2.5 A25A"]),
-                                             (["0W-20"], ["Camry 2.5 2AR-FE"]))])
-        call = use("oil_guide", car(make="Toyota", model="Camry", year=2018))
-        asked = done(reply="ერთი რამ.", question="კორპუსი ახალია თუ ძველი?",
-                     options=["ახალი", "ძველი"], outcome="asked")
-        script = Script(says(call), asked)
-        first = run(service(script, rows=self.rows), "Camry 2018 ზეთი", search_service=source,
-                    dialogue={"audience": "public"})
-        self.assertIn("one option for each", tool_results(script.requests[1])[0][0]["note"])
-        script = Script(says(call), done())
-        second = run(service(script, rows=self.rows), "ბენზინი", search_service=source,
-                     dialogue={"audience": "public", "memory": first["memory"]})
-        content = tool_results(script.requests[1])[0][0]
+        oil = Oil()
+        memory = self.ask_engine(oil)
+        asked = car(make="Toyota", model="Camry", year=2018)
+        content, memory = self.turn("არ ვიცი", asked, oil, memory=memory, choice=3)
         self.assertIn("already asked", content["note"])
         self.assertIn("handoff", content["note"])
-        # Nothing is left to guess from: no engines, no grades, no oils.
-        for key in ("engine_groups", "engine_variants", "rows", "needs"):
-            self.assertNotIn(key, content)
-        self.assertNotIn("engine_asked", json.dumps(context_of(script.requests[0])))
+        self.assertEqual(oil.calls, [])
         # Another car is asked about afresh.
-        other = use("oil_guide", car(make="Toyota", model="Corolla", year=2018))
-        script = Script(says(other), done())
-        run(service(script, rows=self.rows), "Corolla 2018 ზეთიც", search_service=source,
-            dialogue={"audience": "public", "memory": second["memory"]})
-        self.assertIn("one option for each", tool_results(script.requests[1])[0][0]["note"])
+        content, _ = self.turn("Corolla 2018 ზეთიც",
+                               car(make="Toyota", model="Corolla", year=2018), oil,
+                               memory=memory)
+        self.assertIn("Ask once which engine", content["note"])
 
-    def test_groups_that_hold_the_same_kind_of_engine_ask_an_option_each(self):
-        new = ["CAMRY (_V7_) 2.5 Hybrid 160kW (A25A-FXS) (P) (2018)", "CAMRY 2.5 152kW (P) (2018)"]
-        old = ["CAMRY 2.5 150kW (2AR-FE) (P) (2018)"]
-        content = self.guide(self.engines("Shell", (["0W-16"], new), (["0W-20"], old)))
-        self.assertEqual([group["kinds"] for group in content["engine_groups"]],
-                         [["hybrid", "petrol, not hybrid"], ["petrol, not hybrid"]])
-        self.assertIn("a hybrid option never stands for the others", content["note"])
-        # A hybrid against petrol engines needs no such warning.
-        content = self.guide(self.engines("Shell", (["0W-16"], new[:1]), (["0W-20"], old)))
-        self.assertNotIn("a hybrid option never stands", content["note"])
-
-    def test_a_catalogue_without_an_engine_code_still_answers_a_stated_one(self):
-        fuchs = {"provider": "Fuchs", "status": "PROVISIONAL", "items": [
-            {"kind": "oil", "product_name": "Titan 0W-20", "viscosity": "0W-20"}]}
-        script = Script(says(use("oil_guide", car(make="Toyota", model="Camry", year=2015,
-                                                  engine_code="2AR-FE"))), done())
-        run(service(script, rows=self.rows), "Camry 2015 engine code 2AR-FE, რომელი ზეთი?",
-            search_service=Search(fluids=[fuchs]))
-        content, error = tool_results(script.requests[1])[0]
-        self.assertFalse(error, content)
-        self.assertEqual((content["status"], content["needs"]["grades"]), ("answered", ["0W-20"]))
-        other = {**fuchs, "engine_code": "2GR-FE"}
-        script = Script(says(use("oil_guide", car(make="Toyota", model="Camry", year=2015,
-                                                  engine_code="2AR-FE"))), done())
-        run(service(script, rows=self.rows), "Camry 2015 engine code 2AR-FE, რომელი ზეთი?",
-            search_service=Search(fluids=[other]))
-        self.assertEqual(tool_results(script.requests[1])[0][0]["status"], "no_answer")
-
-    def test_one_fill_quantity_for_every_engine_is_reported(self):
-        report = self.engines("Shell", (["0W-20"], ["Prius 1.8"]))
-        report["grade_groups"][0]["capacities"] = ["4.2"]
-        self.assertEqual(self.guide(report)["needs"]["capacity_l"], 4.2)
-        report["grade_groups"][0]["capacities"] = ["4.4", "6.1"]
-        self.assertNotIn("capacity_l", self.guide(report)["needs"])
-
-
-class EngineButtonTests(unittest.TestCase):
-    """Each engine button stands for one group of engines, and a tap gets that group's oil."""
-
-    NEW = ["CAMRY (_V7_) 2.5 Hybrid 160kW (A25A-FXS) (P) (2018)", "CAMRY 2.5 152kW (P) (2018)"]
-    OLD = ["CAMRY 2.5 150kW (2AR-FE) (P) (2018)"]
-    OPTIONS = ["ჰიბრიდი", "ახალი ძარა, ბენზინი", "ძველი ძარა, ბენზინი", "არ ვიცი"]
-
-    @classmethod
-    def setUpClass(cls):
-        names = json.loads((Path(__file__).parent / "fixtures" / "shop_oil_names.json")
-                           .read_text("utf-8"))
-        cls.rows = [row(f"o{number}", str(5000 + number), oil["name"], oil["fits"],
-                        oil["brand"].upper(), "", "", "40", "2", "0")
-                    for number, oil in enumerate(names)]
-
-    def setUp(self):
-        self.source = Search(fluids=[OilGuideRowsTests.engines(
-            "Shell", (["0W-16"], self.NEW), (["0W-20"], self.OLD))])
-        self.call = use("oil_guide", car(make="Toyota", model="Camry", year=2018))
-
-    def ask(self, options, numbers, *again, audience="public"):
-        step = done(reply="ერთი რამ.", question="რომელი ძრავია?", options=options,
-                    option_groups=numbers, outcome="asked")
-        script = Script(says(self.call), step, *again)
-        result = run(service(script, rows=self.rows), "Toyota Camry 2018 ზეთი",
-                     search_service=self.source, dialogue={"audience": audience})
-        return result, script
-
-    def answer(self, first, message, choice=None):
-        script = Script(says(self.call), done())
-        dialogue = {"audience": "public", "memory": first["memory"]}
-        if choice:
-            dialogue["choice"] = choice
-        before = len(self.source.started)
-        run(service(script, rows=self.rows), message, search_service=self.source,
-            dialogue=dialogue)
-        return (context_of(script.requests[0]), tool_results(script.requests[1])[0][0],
-                len(self.source.started) - before)
-
-    def test_a_tap_gets_the_oil_of_the_group_its_button_stands_for(self):
-        first, _ = self.ask(self.OPTIONS, [1, 1, 2, 0])
-        self.assertEqual(first["diagnostics"]["corrections"], [])
-        for choice, grade in ((1, "0W-16"), (2, "0W-16"), (3, "0W-20")):
-            context, content, looked_up = self.answer(first, self.OPTIONS[choice - 1], choice)
-            self.assertEqual(context["followup"]["picked_engine"]["grades"], [grade])
-            self.assertEqual((content["status"], content["needs"]["grades"]),
-                             ("answered", [grade]))
-            self.assertEqual(looked_up, 0)
-            for table in (content["rows"], context["rows"]["rows"]):
-                self.assertTrue(table)
-                for item in table:
-                    self.assertIn(grade.replace("-", ""), item[1].replace("-", ""))
-        # The same words typed are the same answer.
-        context, _, _ = self.answer(first, self.OPTIONS[2])
-        self.assertEqual(context["followup"]["picked_engine"]["grades"], ["0W-20"])
-
-    def test_the_note_says_which_group_needs_two_buttons(self):
-        _, script = self.ask(self.OPTIONS, [1, 1, 2, 0])
-        note = tool_results(script.requests[1])[0][0]["note"]
-        self.assertIn("Group 1 needs two options", note)
-        self.assertNotIn("Group 2 needs two options", note)
-
-    def test_not_sure_and_other_words_still_hand_over(self):
-        first, _ = self.ask(self.OPTIONS, [1, 1, 2, 0])
-        for message, choice in (("არ ვიცი", 4), ("ბენზინი", None)):
-            context, content, _ = self.answer(first, message, choice)
-            self.assertNotIn("picked_engine", context.get("followup", {}))
-            self.assertIn("handoff", content["note"])
-
-    def test_a_group_without_a_button_for_its_other_engines_is_sent_back_once(self):
-        live = ["2.5 ჰიბრიდი", "2.5 ბენზინი (2AR-FE)", "3.5 ბენზინი", "2.0 ბენზინი"]
-        bad = done(reply="ერთი რამ.", question="რომელი ძრავია?", options=live,
-                   option_groups=[1, 2, 0, 0], outcome="asked")
-        result, script = self.ask(live, [1, 2, 0, 0], bad)
-        self.assertEqual(len(result["diagnostics"]["corrections"]), 1)
-        self.assertIn("hybrid", result["diagnostics"]["corrections"][0][0])
-        # Sent again unchanged it goes out, with no mapping: a tap then hands over.
-        self.assertEqual(result["question"]["text"], "რომელი ძრავია?")
-        self.assertNotIn("engine_picks", result["memory"]["followup"])
-
-    def test_every_group_needs_a_button(self):
-        self.source.snapshot["fluids"] = [OilGuideRowsTests.engines(
-            "Shell", (["0W-16"], self.NEW[:1]), (["0W-20"], self.OLD),
-            (["5W-30"], ["CAMRY 3.5 220kW (P) (2018)"]))]
-        options = ["ჰიბრიდი", "2.5", "3.5"]
-        good, _ = self.ask(options, [1, 2, 3])
-        self.assertEqual(good["diagnostics"]["corrections"], [])
-        context, _, _ = self.answer(good, "3.5", 3)
-        self.assertEqual(context["followup"]["picked_engine"]["grades"], ["5W-30"])
-        again = done(reply="ერთი რამ.", question="რომელი ძრავია?", options=options,
-                     option_groups=[1, 2, 2], outcome="asked")
-        short, _ = self.ask(options, [1, 2, 2], again)
-        self.assertEqual(len(short["diagnostics"]["corrections"]), 1)
-
-    def test_another_car_and_staff_are_untouched(self):
-        first, _ = self.ask(self.OPTIONS, [1, 1, 2, 0])
-        script = Script(says(use("oil_guide", car(make="Toyota", model="Corolla", year=2018))),
-                        done())
-        run(service(script, rows=self.rows), self.OPTIONS[2], search_service=self.source,
-            dialogue={"audience": "public", "memory": first["memory"], "choice": 3})
-        self.assertNotEqual(tool_results(script.requests[1])[0][0].get("status"), "answered")
-        staff, _ = self.ask(self.OPTIONS, [0, 0, 0, 0], audience="staff")
-        self.assertEqual(staff["diagnostics"]["corrections"], [])
-
-    def turn(self, memory, message, choice=None, finish=None, **named):
-        """One more turn that looks the oil up: its tool result, context, memory, look-ups."""
-        asked = car(**{"make": "Toyota", "model": "Camry", "year": 2018, **named})
-        script = Script(says(use("oil_guide", asked)), done(**(finish or {})))
-        dialogue = {"audience": "public", "memory": memory}
-        if choice:
-            dialogue["choice"] = choice
-        before = len(self.source.started)
-        result = run(service(script, rows=self.rows), message, search_service=self.source,
-                     dialogue=dialogue)
-        return SimpleNamespace(
-            content=tool_results(script.requests[1])[0][0], memory=result["memory"],
-            context=context_of(script.requests[0]),
-            looked_up=len(self.source.started) - before)
-
-    def tapped(self, choice):
-        first, _ = self.ask(self.OPTIONS, [1, 1, 2, 0])
-        return self.turn(first["memory"], self.OPTIONS[choice - 1], choice).memory
-
-    def test_later_look_ups_answer_from_the_chosen_engine(self):
-        memory = self.tapped(3)
-        for named in ({}, {"engine_litres": 2.5, "fuel": "petrol"}, {}):
-            later = self.turn(memory, "რამდენი ლიტრი სჭირდება?", **named)
-            self.assertEqual((later.content["status"], later.content["needs"]["grades"]),
-                             ("answered", ["0W-20"]))
-            self.assertIn(self.OPTIONS[2], later.content["note"])
-            self.assertNotIn("picked_engine", later.context.get("followup", {}))
-            self.assertNotIn("engine_pick", later.context.get("followup", {}))
-            memory = later.memory
-
-    def test_a_catalogue_that_now_answers_is_read_instead_of_the_choice(self):
-        memory = self.tapped(3)
-        self.source.snapshot["fluids"] = [{"provider": "Shell", "status": "PROVISIONAL", "items": [
-            {"kind": "oil", "product_name": "Helix Ultra 0W-20", "viscosity": "0W-20",
-             "capacity": "4.4", "approvals": []}]}]
-        later = self.turn(memory, "რამდენი ლიტრი სჭირდება?")
-        self.assertEqual((later.content["status"], later.content["needs"]["capacity_l"]),
-                         ("answered", 4.4))
-        self.assertNotIn(self.OPTIONS[2], later.content["note"])
-
-    def test_a_look_up_naming_another_engine_forgets_the_choice(self):
-        for message, named in (("არა, ჰიბრიდია", {"fuel": "hybrid"}),
-                               ("არა, 3.0-ია", {"engine_litres": 3.0}),
-                               ("ძრავის კოდი A25A-FXS", {"engine_code": "A25A-FXS"})):
-            later = self.turn(self.tapped(3), message, **named)
-            self.assertNotEqual(later.content["status"], "answered", message)
-            self.assertNotIn("engine_pick", later.memory["followup"], message)
-            after = self.turn(later.memory, "რამდენი ლიტრი სჭირდება?")
-            self.assertIn("handoff", after.content["note"], message)
-
-    def test_another_car_leaves_the_choice_to_its_own_car(self):
-        corolla = self.turn(self.tapped(2), "Corolla-ზე?", model="Corolla")
-        self.assertNotEqual(corolla.content["status"], "answered")
-        back = self.turn(corolla.memory, "Camry-ზე რამდენი ლიტრი?")
-        self.assertEqual(back.content["needs"]["grades"], ["0W-16"])
-        other_make = self.turn(self.tapped(2), "BMW X5 2018 ზეთი", make="BMW", model="X5")
-        self.assertNotIn("engine_pick", other_make.memory["followup"])
-
-    def test_the_choice_answers_when_the_catalogue_now_reads_nothing(self):
-        memory = self.tapped(3)
-        self.source.snapshot["fluids"] = []
-        later = self.turn(memory, "რამდენი ლიტრი სჭირდება?", engine_litres=2.5)
-        self.assertEqual((later.content["status"], later.content["needs"]["grades"]),
-                         ("answered", ["0W-20"]))
-        self.assertIn(self.OPTIONS[2], later.content["note"])
-
-    def test_a_handoff_made_after_reading_the_choice_forgets_it(self):
-        later = self.turn(self.tapped(2), "არა, ძველი ძარაა",
-                          finish={"outcome": "handoff"})
-        self.assertEqual(later.content["status"], "answered")
-        self.assertNotIn("engine_pick", later.memory["followup"])
-        after = self.turn(later.memory, "აბა რომელი ზეთი?")
-        self.assertIn("handoff", after.content["note"])
-
-    def test_titles_that_state_no_size_or_code_do_not_contradict(self):
-        self.source.snapshot["fluids"] = [OilGuideRowsTests.engines(
-            "Shell", (["0W-16"], ["CAMRY XV70 (P)"]), (["0W-20"], ["CAMRY XV50 (P)"]))]
-        options = ["ახალი ძარა", "ძველი ძარა"]
-        first, _ = self.ask(options, [1, 2])
-        memory = self.turn(first["memory"], options[1], 2).memory
-        later = self.turn(memory, "ლიტრი?", engine_litres=2.5, fuel="petrol")
-        self.assertEqual(later.content["needs"]["grades"], ["0W-20"])
-
-    def test_a_replaced_engine_or_not_sure_forgets_the_choice(self):
-        replaced = self.turn(self.tapped(3), "ძრავი შევცვალე")
-        self.assertIn("handoff", replaced.content["note"])
-        self.assertNotIn("engine_pick", replaced.memory["followup"])
-        # A failed tap turn leaves the question open: "not sure" then beats the earlier tap.
-        first, _ = self.ask(self.OPTIONS, [1, 1, 2, 0])
-        open_again = {**first["memory"], "followup": {
-            **first["memory"]["followup"],
-            "engine_pick": self.tapped(3)["followup"]["engine_pick"]}}
-        unsure = self.turn(open_again, self.OPTIONS[3], 4)
-        self.assertIn("handoff", unsure.content["note"])
-        self.assertNotIn("engine_pick", unsure.memory["followup"])
+    def test_the_looked_up_engine_is_not_reused_for_another_car_or_a_replaced_one(self):
+        oil = Oil()
+        content, memory = self.turn("Camry 2018 2.5 ბენზინი ზეთი", self.ENGINE, oil)
+        self.assertEqual(content["status"], "answered")
+        other = car(make="Toyota", model="Corolla", year=2018)
+        content, _ = self.turn("Corolla-ზე?", other, oil, memory=memory)
+        self.assertEqual(content["status"], "engine_ambiguous")
+        content, after = self.turn("ძრავი შევცვალე", car(), oil, memory=memory)
+        self.assertEqual(content["status"], "engine_ambiguous")
+        self.assertNotIn("oil_engine", after["followup"])
+        self.assertEqual(len(oil.calls), 1)
 
 
 class AnswerToEngineQuestionTests(unittest.TestCase):
@@ -3300,19 +3120,18 @@ class AnswerToEngineQuestionTests(unittest.TestCase):
         self.assertEqual(context_of(script.requests[0])["your_question"]["text"],
                          "ძრავის ზეთი რომელი სიბლანტის გინდათ?")
 
-    def test_the_engine_the_model_fills_reaches_the_choosers_alone(self):
+    def test_the_engine_the_model_fills_reaches_the_lookup_alone(self):
         asked = done(reply="ერთი რამ.", question="ძრავი ბენზინია თუ დიზელი?",
                      options=["ბენზინი", "დიზელი"], outcome="asked", notes="Camry 2015 oil")
-        first = run(service(Script(asked)), "Toyota Camry 2015 ზეთი")
-        source = Search()
+        first = run(service(Script(asked)), "Toyota Camry 2015 2.2 ზეთი")
+        oil = Oil()
         script = Script(says(use("oil_guide", car(make="Toyota", model="Camry", year=2015,
-                                                  fuel="diesel"))), done())
-        run(service(script), "დიზელი", search_service=source,
+                                                  engine_litres=2.2, fuel="diesel"))), done())
+        run(service(script, oil=oil), "დიზელი",
             dialogue={"memory": first["memory"], "choice": 2})
-        configuration = source.started[0][3]
-        self.assertEqual(configuration.get("fuel"), "diesel")
-        self.assertNotIn("engine_code", configuration)
-        self.assertNotIn("displacement_l", configuration)
+        self.assertEqual((oil.calls[0]["fuel"], oil.calls[0]["displacement_l"]),
+                         ("diesel", 2.2))
+        self.assertNotIn("engine_code", oil.calls[0])
         self.assertEqual(context_of(script.requests[0])["notes"], "Camry 2015 oil")
 
 
@@ -3363,13 +3182,11 @@ class CarWordsTests(unittest.TestCase):
 
 class CustomerHandoverTests(unittest.TestCase):
     def test_a_customer_gets_the_models_own_engine_question(self):
-        source = Search(fluids=[{"provider": "Shell", "status": "CONFLICTED",
-                                 "candidates": ["Camry 2.5 133kW", "Camry 2.5 Hybrid"]}])
         script = Script(
             says(use("oil_guide", car(make="Toyota", model="Camry", year=2018))),
             done(reply="ერთი დეტალი წყვეტს ზეთს.", question="ძრავი ჰიბრიდულია?",
                  options=["ჰიბრიდი", "ჩვეულებრივი"], outcome="asked"))
-        result = run(service(script), "Toyota Camry 2018 2.5 ზეთი", search_service=source,
+        result = run(service(script, oil=Oil()), "Toyota Camry 2018 ზეთი",
                      dialogue={"audience": "public", "memory": {}})
         self.assertEqual(result["question"]["text"], "ძრავი ჰიბრიდულია?")
         self.assertEqual(result["quick_replies"], ["ჰიბრიდი", "ჩვეულებრივი"])
@@ -3408,8 +3225,9 @@ class ServerOilFactsTests(unittest.TestCase):
 
     def guide(self, *, repository=None, message=None, reply="0W-20, 5.6 ლიტრი."):
         script = Script(says(use("oil_guide", car(use_vin=True))), done(reply=reply))
+        self.oil = Oil()
         chat = service(script, rows=self.rows, repository=repository,
-                       vin=Vin(self.TACOMA))
+                       vin=Vin(self.TACOMA), oil=self.oil)
         result = run(chat, message or f"{self.vin} ზეთი", vin=self.vin)
         return result, *tool_results(script.requests[1])[0]
 
@@ -3421,6 +3239,7 @@ class ServerOilFactsTests(unittest.TestCase):
         names = [item[1] for item in content["rows"]]
         self.assertEqual(len(names), 1, names)
         self.assertIn("GF-6A", names[0])
+        self.assertEqual(self.oil.calls, [])  # the reference answers before any model
         # The model writes the reply: no template replaces it.
         self.assertEqual(result["answer"], "0W-20, 5.6 ლიტრი.")
 

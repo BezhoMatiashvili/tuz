@@ -19,7 +19,7 @@ from typing import Any
 
 import psycopg
 
-from automotive import assistant_followup, assistant_oil_intake, oil_match
+from automotive import assistant_followup, assistant_oil_intake
 from automotive import assistant_prompt as prompt
 from automotive.assistant_catalog import CROSS_SHOWN, SearchError
 from automotive.assistant_oil_quote import (
@@ -39,11 +39,13 @@ from automotive.recommendations import OIL_DPF_REQUIRED, OIL_MARKET_REQUIRED, Re
 ROW_COLUMNS = ("id", "name", "vehicle", "brand", "code", "cross_codes", "price", "store",
                "warehouse")
 # What the outside sources can be asked for: the catalogue API's part groups plus the
-# groups the oil and filter selectors answer (vin_search.VINSearchCoordinator._scope).
+# groups the filter selectors answer (vin_search.VINSearchCoordinator._scope).
+# Engine oil is oil_guide's: no outside source is asked about it.
 OIL_GROUPS = ("engine_oil", "oil_change")
 FILTER_GROUPS = ("oil_filter", "air_filter", "cabin_filter", "fuel_filter")
-SUPPLIER_GROUPS = tuple(dict.fromkeys((*CATEGORY_TERMS, *OIL_GROUPS, *FILTER_GROUPS)))
-OIL_QUERY = "engine oil"
+SUPPLIER_GROUPS = tuple(group for group in dict.fromkeys((*CATEGORY_TERMS, *FILTER_GROUPS))
+                        if group not in OIL_GROUPS)
+OIL_SOURCE = "AI lookup, not confirmed"
 GENERIC_OIL_TERMS = frozenset({
     "oil", "engine oil", "motor oil", "ზეთი", "ძრავის ზეთი", "масло", "моторное масло",
 })
@@ -67,7 +69,7 @@ SHOP_NUMBER = 5  # shorter numbers name parts of several brands: not matched to 
 CARRIED_ROWS = 24  # rows a car_numbers or research answer carries
 CROSS_PER_PART = 8  # cross numbers shown per crawled part
 
-SUPPLIER_SECONDS = 6.0  # how long supplier_parts and oil_guide wait for outside sources
+SUPPLIER_SECONDS = 6.0  # how long supplier_parts waits for outside sources
 SHOP_OILS = 24  # the shop's oils of the named grades that oil_guide returns
 SETTLE_SECONDS = 0.6  # no outside source running for this long: nothing more is coming
 POLL_SECONDS = 0.1
@@ -95,6 +97,16 @@ _DPF_PRESENT = re.compile(
     r"(?<!\w)(?:with\s+(?:a\s+)?dpf|dpf\s+(?:present|installed)|"
     r"(?:dpf|დპფ)\s+აქვს|с\s+dpf)(?!\w)", re.IGNORECASE,
 )
+# The words by which a customer names a fuel, also in Latin-letter Georgian; the trade names of
+# diesel and petrol engines count.
+_FUEL_WORDS = {
+    "petrol": re.compile(r"ბენზინ|бензин|(?<![a-z])(?:petrol|gasoline|benzin"
+                         r"|(?:gdi|mpi|tsi|tfsi|fsi)(?![a-z]))", re.IGNORECASE),
+    "diesel": re.compile(r"დიზელ|дизел|(?<![a-z])(?:diesel|dizel"
+                         r"|(?:tdi|tdci|crdi|cdi|dci|hdi|d-?4d)(?![a-z]))", re.IGNORECASE),
+    "hybrid": re.compile(r"ჰიბრიდ|гибрид|(?<![a-z])(?:hybrid|hibrid|gibrid)", re.IGNORECASE),
+    "electric": re.compile(r"ელექტრო|электро|(?<![a-z])electric", re.IGNORECASE),
+}
 _DPF_ABSENT = re.compile(
     r"(?<!\w)(?:without\s+(?:a\s+)?dpf|(?:no|без)\s+dpf|dpf\s+(?:absent|removed)|"
     r"(?:dpf|დპფ)\s+(?:არ\s+აქვს|ამოღებულია))(?!\w)", re.IGNORECASE,
@@ -311,7 +323,6 @@ def tool_definitions(ttl: str = "") -> list[dict]:
             },
             "question": _field("string", "question"),
             "options": _strings("options"),
-            "option_groups": _field("array", "option_groups", items={"type": "integer"}),
             "suggestions": _strings("suggestions"),
             "reply": _field("string", "reply"),
             "notes": _field("string", "notes"),
@@ -475,10 +486,8 @@ class Toolbox:
         # oil look-up left depending on the engine.
         self.engine_asked_car = ""
         self.engine_split_car = ""
-        # The engine groups a question may offer as buttons, and the group the customer chose.
-        self.engine_split_groups: list[dict] = []
-        self.engine_picked: dict | None = None
-        self.engine_pick_read = False  # an earlier choice answered a look-up of this turn
+        # The engine the last oil look-up used, which later ones of the same car reuse.
+        self.oil_engine: dict | None = None
         self.customer_vehicle_text = ""
         self.customer_message = ""
         self._crawled_down = False
@@ -566,11 +575,9 @@ class Toolbox:
             for product_id in output.verified_oils:
                 previous = self.oil_capacities.get(product_id, capacity)
                 self.oil_capacities[product_id] = capacity if capacity == previous else None
-        variants = output.data.get("engine_variants")
         brembo = output.data.get("brembo") or {}
-        if not variants and str(brembo.get("note", "")).startswith("Several Brembo engines fit"):
-            variants = brembo.get("choose_from")
-        if variants:
+        if str(brembo.get("note", "")).startswith("Several Brembo engines fit") and (
+                variants := brembo.get("choose_from")):
             titles = {_text(title, 160) for title in variants} - {""}
             self._engine_choices.add(tuple(sorted(titles)))
         return data, count
@@ -689,20 +696,18 @@ class Toolbox:
 
     def sources(self) -> dict:
         """What the outside sources of this installation can answer in this turn: the part
-        groups for supplier_parts and whether oil_guide has a selector, given whether the
-        conversation holds a VIN. A source whose state is unknown counts as able."""
+        groups for supplier_parts, given whether the conversation holds a VIN, and whether
+        oil_guide can answer. A source whose state is unknown counts as able."""
+        oil = "can answer" if self._local_oil_configured() or self.extras.get("oil") \
+            is not None else "cannot answer in this turn"
         if self.search_service is None:
-            return {"supplier_parts": "cannot answer in this turn",
-                    "oil_guide": "can answer" if self._local_oil_configured() else
-                    "cannot answer in this turn", **self._extra_sources()}
+            return {"supplier_parts": "cannot answer in this turn", "oil_guide": oil,
+                    **self._extra_sources()}
         has_vin = self.vin is not None
-        every = [group for group in SUPPLIER_GROUPS if group not in OIL_GROUPS]
-        groups = [group for group in every if self._able(group, has_vin) != []]
-        oil = self._local_oil_configured() or self._able(OIL_GROUPS[0], has_vin) != []
-        return {"supplier_parts": "any part group" if groups == every else
+        groups = [group for group in SUPPLIER_GROUPS if self._able(group, has_vin) != []]
+        return {"supplier_parts": "any part group" if len(groups) == len(SUPPLIER_GROUPS) else
                 groups or "cannot answer in this turn",
-                "oil_guide": "can answer" if oil else "cannot answer in this turn",
-                **self._extra_sources()}
+                "oil_guide": oil, **self._extra_sources()}
 
     def label(self, name: str, args: Any) -> str:
         """A short text for the progress line, built from the call's own terms."""
@@ -1202,8 +1207,6 @@ class Toolbox:
             able.append("motorium")
         if has_vin and group in FILTER_GROUPS and on("jsfilter"):
             able.append("jsfilter")
-        if group in OIL_GROUPS:
-            able.extend(name for name in ("shell", "pakelo", "fuchs") if on(name))
         if group in BRAKE_KINDS and on("brembo"):
             able.append("brembo")
         return able
@@ -1582,231 +1585,118 @@ class Toolbox:
             return Output({"status": "vehicle_conflict", "note": (
                 "The VIN describes an engine the customer says is not installed. Offer no oil: "
                 "say the shop's team will check which fits, with outcome handoff.")})
-        # A code the customer never gave verifies nothing, and the catalogues are asked without
-        # it: it would hide the other engines they list.
+        # A code the customer never gave verifies nothing.
         if configuration.get("engine_code") and not self._confirmed_oil_vehicle(
                 vin, configuration).get("engine_code"):
             configuration = {key: value for key, value in configuration.items()
                              if key != "engine_code"}
-            args = {**args, "engine_code": ""}
-        # The customer chose this car's engine on a button. On that turn its group's grades are
-        # the answer; later they stand in when the catalogues do not name one grade.
-        picked = self.engine_picked
-        if picked and picked["car"] != self._car_key(configuration):
-            picked = None
-        if picked and not picked.get("earlier"):
-            return self._chosen_oil(picked)
-        if picked and _other_engine(picked, configuration):
-            self.engine_picked = picked = None  # the car is now said to have another engine
         if evidence := self.oil_evidence(vin, configuration):
             return self._with_spec_oils(evidence)
-        if self._local_oil_configured() and (
-                self.search_service is None or self._able("engine_oil", vin is not None) == []):
-            if picked:
-                return self._chosen_oil(picked)
-            return Output({"status": "no_answer",
-                           "note": "No reviewed oil match for this exact configuration. If "
-                                   "one engine or market detail is missing, ask it once; "
-                                   "otherwise hand over to the shop's team."})
-        snapshot, running = self._federation("engine_oil", OIL_QUERY, args, "oil_guide")
-        reports = [report for report in snapshot.get("fluids") or []
-                   if isinstance(report, dict)]
-        engine = configuration.get("engine_code") or (
-            self.followup_vehicle.get("engine_code") if vin else None)
-        # Shell is the first catalogue and the others only back it up: once it has read the
-        # grades of every engine, what they say adds nothing and must not outvote it.
-        grouped_shell = [report for report in reports
-                         if report.get("provider") == "Shell" and report.get("grade_groups")]
-        reports = grouped_shell or reports
-        # A report that names another engine is dropped; one that names none is no disagreement.
-        answered = [report for report in reports
-                    if report.get("status") == "PROVISIONAL" and report.get("items")
-                    and (not engine or not report.get("engine_code")
-                         or plain(report.get("engine_code")) == plain(engine))]
-        variants, matches = [], set()
-        for report in answered:
-            oils = [item for item in report["items"]
-                    if isinstance(item, dict) and item.get("kind") == "oil"]
-            need = oil_match.requirements([report])
-            summary = {key: value for key, value in oil_match.summary(need).items()
-                       if key != "sources"}
-            if not summary.get("grades"):
-                continue
-            approvals = sorted({str(value) for item in oils
-                                for value in item.get("approvals") or []})
-            for item in oils:
-                grade = oil_match.normalize_grade(item.get("viscosity") or item.get("product_name"))
-                code = normalize_code(str(item.get("product_code") or ""))
-                brand = oil_match.BRANDS.get(str(report.get("provider") or "").casefold())
-                if grade and len(code) >= 5 and brand:
-                    matches.add((grade, code, brand))
-            variants.append({
-                "source": report.get("provider"), "label": report.get("vehicle_label"),
-                **summary, **({"approvals": approvals} if approvals else {}),
-                "products": list(dict.fromkeys(
-                    item["name"] for item in need["recommended"]))[:4]})
-        # Catalogues agree when they share a grade. One that reports no fill quantity or engine
-        # code, or more grades than another, does not disagree.
-        # A catalogue that lists several engines still answers when all of them take a grade
-        # in common; otherwise the engine decides the grade.
-        split: list[dict] = []
-        by_fuel = False  # one grade, but a diesel's oil must also state its standard
-        for report in reports:
-            groups = report.get("grade_groups") if report.get("status") == "CONFLICTED" else None
-            if not groups:
-                continue
-            common = set.intersection(*(set(group["grades"]) for group in groups))
-            fuels = {fuel for group in groups for fuel in group.get("fuels") or []}
-            if common and {"diesel", "petrol"} <= fuels:
-                by_fuel = True
-                split.append({"grades": sorted(common),
-                              "engines": [name for group in groups for name in group["engines"]]})
-                continue
-            if not common:
-                split.extend({key: group[key] for key in ("grades", "engines", "capacities")
-                              if key in group} for group in groups)
-                continue
-            filled = {value for group in groups for value in group.get("capacities") or [None]}
-            try:
-                litres = float(str(filled.pop()).replace(",", ".")) if len(filled) == 1 else None
-            except ValueError:
-                litres = None
-            variants.append({"source": report.get("provider"),
-                             "label": report.get("vehicle_label"), "grades": sorted(common),
-                             **({"capacity_l": litres} if litres else {})})
-        shared = set.intersection(*(set(item["grades"]) for item in variants)) \
-            if variants else set()
-        agreed = not variants or bool(shared)
-        open_engines = [
-            str(label) for report in reports
-            if report.get("status") == "CONFLICTED" and not report.get("grade_groups")
-            for label in report.get("candidates") or []]
-        undecided = list(dict.fromkeys(
-            [engine for group in split for engine in group["engines"]] + open_engines))[:12]
-        data: dict = {"status": "sources_disagree" if variants and not agreed else
-                      "engine_ambiguous" if undecided else
-                      "answered" if variants and agreed else
-                      "still_running" if running else "no_answer"}
-        rows: list[Any] = []
-        if variants and agreed and not undecided:
-            needs: dict = {"grades": [grade for grade in dict.fromkeys(
-                grade for item in variants for grade in item["grades"]) if grade in shared]}
-            for key in ("capacity_l", "engine_code"):
-                values = {item[key] for item in variants if item.get(key)}
-                if len(values) == 1:
-                    needs[key] = values.pop()
-            needs["sources"] = list(dict.fromkeys(item["source"] for item in variants))
-            approvals = sorted({value for item in variants
-                                for value in item.get("approvals", [])})
-            data["needs"] = {**needs, **({"approvals": approvals} if approvals else {}),
-                             "products": list(dict.fromkeys(
-                                 name for item in variants
-                                 for name in item.get("products", [])))[:6]}
-            data["catalogue_codes"] = sorted({code for _, code, _ in matches})
-            rows = self._shop_oils(needs["grades"])
-            if rows:
-                data["rows"] = Table(rows, [[normalize_grade(row.name)] for row in rows])
-                note = ("The oil makers' catalogues name these grades for this car. Offer the "
-                        "shop's engine oils of these grades, listed in rows, as spec; no other "
-                        "search is needed. A diesel with a particle filter takes only rows "
-                        "whose own name states the standard.")
-            else:
-                note = ("The oil makers' catalogues name these grades for this car, and the "
-                        "shop lists no engine oil of them: say so and hand over.")
-        elif split:
-            kinds = [_engine_kinds(group["engines"]) for group in split]
-            data["engine_groups"] = [{"group": number, **group, "kinds": held}
-                                     for number, (group, held)
-                                     in enumerate(zip(split, kinds, strict=True), 1)]
-            decides = ("Petrol and diesel engines are listed, and a diesel's oil must also "
-                       "state its standard: ask once petrol or diesel" if by_fuel else
-                       "The engine decides the grade (engine_groups). Ask once, with one option "
-                       "for each entry of engine_groups: each option covers every engine of its "
-                       "own entry and none of another's, worded for a customer (new or old "
-                       "body and its years, hybrid, power, litres)")
-            # Entries that hold the same kind of engine cannot be told apart by that word.
-            twice = [kind for kind in ("petrol, not hybrid", "diesel")
-                     if sum(kind in held for held in kinds) > 1]
-            if twice and not by_fuel:
-                decides += (f". Several entries hold {twice[0]} engines (see kinds): give each "
-                            "of them its own option for those, named by what differs (new or "
-                            "old body and its years, power); a hybrid option never stands for "
-                            "the others")
-            note = (f"{decides}, unless the conversation already says; then call oil_guide "
-                    "again with it.")
-            if not by_fuel:
-                note += (" In finish, option_groups gives each option the number of the group "
-                         "it stands for, 0 for not sure.")
-                for number, held in enumerate(kinds, 1):
-                    if "hybrid" in held and any(
-                            kind != "hybrid" and kind in other for kind in held
-                            for place, other in enumerate(kinds, 1) if place != number):
-                        note += (f" Group {number} needs two options, both with its number: one "
-                                 "for its hybrid engines and one for its other engines.")
-        elif variants:
-            data["variants"] = variants
-            note = ("The selectors disagree. Decide by the engine the customer has, or ask "
-                    "which it is.")
-        else:
-            note = ("The selectors gave no oil for this car. If you did not use the European "
-                    "model name, call again with it; otherwise hand over to the shop's team, "
-                    "or go on with the grade the customer names.")
-        if picked and data["status"] != "answered":
-            return self._chosen_oil(picked)
-        asked_before = False
-        self.engine_split_groups = []
-        if undecided:
-            data["engine_variants"] = undecided
-            self.engine_split_car = self._car_key(configuration)
-            asked_before = self.engine_split_car == self.engine_asked_car
-            if split and not by_fuel and not asked_before:
-                self.engine_split_groups = [
-                    {"grades": group["grades"], "kinds": _engine_kinds(group["engines"]),
-                     "engines": group["engines"],
-                     "capacities": group.get("capacities") or []} for group in split]
-        else:
-            self.engine_split_car = ""
-        if asked_before and self.audience == "public":
-            # One question is all a customer gets: nothing is left to guess an oil from.
-            data.pop("engine_groups", None)
-            data.pop("engine_variants", None)
-            note = ("You already asked which engine this car has, and the grade still depends "
-                    "on it. Do not ask again: offer no oil and say the shop's team will check "
-                    "which fits, with outcome handoff, a staff note naming the car, and the "
-                    "request for a phone number that the staff rules ask for.")
-        elif undecided and not split:
-            note += (" The selectors list several engines. If the conversation decides the "
-                     "engine, call oil_guide again with trim, engine_code, engine_litres "
-                     "and fuel filled; otherwise ask once which engine it is.")
-        if running and data["status"] != "answered":
-            note += (" Some selectors were still working after "
-                     f"{SUPPLIER_SECONDS:g} seconds; the same call next turn returns the "
-                     "finished answer.")
-        data["sources"] = _source_lines(snapshot, ("shell", "pakelo", "fuchs"))
-        data["note"] = note
-        return Output(data, ("grade",) if rows else (),
-                      sourced=tuple(data.get("catalogue_codes", ())))
-
-    def _chosen_oil(self, picked: dict) -> Output:
-        """The oil of the engine the customer chose on a button."""
-        self.engine_split_car, self.engine_split_groups = "", []
-        rows = self._shop_oils(picked["grades"])
-        needs = {key: picked[key] for key in ("grades", "capacity_l") if key in picked}
-        note = ("The customer's choice names the engine. Offer the shop's engine oils of these "
-                "grades, listed in rows, as spec; ask nothing more about the engine.")
-        if picked.get("earlier"):
-            self.engine_pick_read = True
-            note = (f"Earlier in this chat the customer chose \"{picked['answer']}\" as this "
-                    "car's engine: needs and rows are that engine's. Answer from them and ask "
-                    "nothing more about the engine. State a fill quantity only from needs or a "
-                    "research finding. If the customer has since said the car has another engine "
-                    "or body, offer no oil: say the shop's team will check which fits, with "
-                    "outcome handoff and the request for a phone number that the staff rules "
-                    "ask for.")
+        car = self._oil_car(vin, configuration)
+        if not all(car.get(key) for key in assistant_followup.IDENTITY):
+            raise ToolError("oil_guide needs the car: make, model or year is missing.",
+                            "Call it with use_vin false and make, model and year filled.")
+        key = self._car_key(car)
+        if not (car.get("engine_code") or (car.get("displacement_l") and car.get("fuel"))):
+            return self._engine_unknown(key)
+        self.engine_split_car = ""
+        self.oil_engine = {"car": key, **{name: car[name] for name
+                                          in assistant_followup.ENGINE_FIELDS if car.get(name)}}
+        service = self.extras.get("oil")
+        # Leave the finish request its time, as research does.
+        wait = max(0.5, self.deadline - self.clock() - 8.0)
+        answer = service.ask(car, wait) if service is not None else {"status": "failed"}
+        if answer["status"] == "pending":
+            return Output({"status": "still_running", "note": (
+                "The oil lookup is still running. Do not hand over and state no grade: say the "
+                "check takes a moment and offer to try again.")})
+        if answer["status"] != "answered":
+            return Output({"status": "no_answer", "note": (
+                "The oil lookup gave no answer. Offer no oil and state no grade: say the shop's "
+                "team will check which oil fits, with outcome handoff, or go on with a grade "
+                "the customer names." if self.audience == "public" else
+                "The oil lookup gave no answer: say so and what to check by hand.")})
+        needs: dict = {"grades": [answer["grade"]], "sources": [OIL_SOURCE]}
+        if answer.get("standards"):
+            needs["approvals"] = answer["standards"]
+        if answer.get("capacity_l"):
+            needs["capacity_about_l"] = answer["capacity_l"]
+        rows = self._shop_oils(needs["grades"])
+        note = ("needs comes from a lookup that neither the maker nor the shop has confirmed: "
+                "do not present it as their confirmation, and say the shop confirms the oil "
+                "before filling. needs.capacity_about_l is approximate: give it only as "
+                "\"about\". ")
+        note += ("Offer rows as spec, with the grade as the reason; no other search is needed. "
+                 "A diesel with a particle filter takes only rows whose own name states the "
+                 "standard it needs (needs.approvals)." if rows else
+                 "The shop lists no engine oil of this grade: name the grade and say the "
+                 "shop's team will check, with outcome handoff.")
         data = {"status": "answered", "needs": needs, "note": note}
         if rows:
             data["rows"] = Table(rows, [[normalize_grade(row.name)] for row in rows])
         return Output(data, ("grade",) if rows else ())
+
+    def _oil_car(self, vin: str | None, configuration: dict) -> dict:
+        """The car an oil lookup is about. What the customer stated comes before the VIN's
+        decoded facts, as the customer's newer words do everywhere; an engine size or a fuel
+        that nobody gave is dropped."""
+        stated = {key: value for key, value in configuration.items() if value not in (None, "")}
+        if stated.get("displacement_l") and not self._stated_litres(stated["displacement_l"]):
+            stated.pop("displacement_l")
+        if stated.get("fuel") and not self._stated_fuel(stated["fuel"]):
+            stated.pop("fuel")
+        factory = {}
+        if vin or self._decoded_car(stated):
+            factory = {key: value for key, value in self.decoded_vehicle.items()
+                       if value not in (None, "")}
+        # The engine an earlier look-up of this chat used, for a follow-up that names none.
+        saved = self.oil_engine
+        if saved and saved.get("car") == self._car_key({**factory, **stated}) \
+                and not assistant_followup.conflicts(saved, stated,
+                                                     assistant_followup.ENGINE_FIELDS):
+            stated = {**{key: value for key, value in saved.items() if key != "car"}, **stated}
+        # Another engine size than the factory's is another engine: its facts are not this one's.
+        if assistant_followup.conflicts(factory, stated, ("displacement_l",)):
+            for key in ("engine_model", "engine_cylinders", "trim"):
+                factory.pop(key, None)
+        return {**factory, **stated}
+
+    def _stated_litres(self, litres: Any) -> bool:
+        """Whether the VIN, the staff form or the customer gave this engine size: the model's
+        own idea of it must not decide an oil."""
+        size = f"{float(litres):.1f}"
+        for car in (self.decoded_vehicle, self.stated_vehicle, self.followup_vehicle):
+            known = _number(car.get("displacement_l"))
+            if known is not None and f"{known:.1f}" == size:
+                return True
+        whole, tenth = size.split(".")
+        # "2.4", "2,4" or "2400".
+        return bool(re.search(rf"(?<![\d.,])(?:{whole}[.,]{tenth}|{whole}{tenth}00)(?!\d)",
+                              self.customer_vehicle_text))
+
+    def _stated_fuel(self, fuel: str) -> bool:
+        """Whether the VIN, the staff form or the customer named this fuel."""
+        for car in (self.decoded_vehicle, self.stated_vehicle, self.followup_vehicle):
+            if car.get("fuel") and not assistant_followup.conflicts(car, {"fuel": fuel},
+                                                                    ("fuel",)):
+                return True
+        words = _FUEL_WORDS.get(fuel)
+        return bool(words and words.search(self.customer_vehicle_text))
+
+    def _engine_unknown(self, car_key: str) -> Output:
+        """The oil depends on an engine nobody has named: ask once, then hand over."""
+        self.engine_split_car = car_key
+        if car_key == self.engine_asked_car and self.audience == "public":
+            note = ("You already asked which engine this car has, and it is still not known. "
+                    "Do not ask again: offer no oil and say the shop's team will check which "
+                    "fits, with outcome handoff, a staff note naming the car, and the request "
+                    "for a phone number that the staff rules ask for.")
+        else:
+            note = ("The engine is not known, and the oil depends on it. Ask once which "
+                    "engine, with one short option for each likely engine as size and fuel in "
+                    "the customer's language, and one for not sure; then call oil_guide again "
+                    "with engine_litres and fuel.")
+        return Output({"status": "engine_ambiguous", "note": note})
 
     def _shop_oils(self, grades: list[str]) -> list[Any]:
         """The shop's engine oils whose name states one of these grades, stocked first."""
@@ -1815,38 +1705,6 @@ class Toolbox:
                 if normalize_grade(row.name) in wanted and is_engine_oil(row.name)]
         rows.sort(key=lambda row: ((row.store or 0) <= 0, (row.warehouse or 0) <= 0, row.name))
         return rows[:SHOP_OILS]
-
-
-def _other_engine(pick: dict, configuration: dict) -> bool:
-    """Whether a look-up names an engine that the chosen group of engines does not hold, judged
-    only by what the group's titles state: their fuel, litres and bracketed codes."""
-    titles = pick.get("engines") or []
-    kinds = _engine_kinds(titles)
-    kind = {"petrol": "petrol, not hybrid", "diesel": "diesel", "hybrid": "hybrid",
-            "electric": "electric"}.get(configuration.get("fuel"))
-    text = " ".join(titles)
-    sizes = set(re.findall(r"(?<![\d.])\d\.\d(?![\d.])", text))
-    codes = [plain(code) for code in re.findall(r"\(([A-Z0-9-]{3,})\)", text)
-             if re.search(r"\d", code) and re.search(r"[A-Z]", code)]
-    litres = configuration.get("displacement_l")
-    code = configuration.get("engine_code")
-    return bool(
-        (kind and kinds and kind not in kinds)
-        or (litres and sizes and f"{float(litres):.1f}" not in sizes)
-        or (code and codes and not any(plain(code) in held for held in codes)))
-
-
-def _engine_kinds(titles: list[str]) -> list[str]:
-    """What a customer would call the engines that a chooser's titles name."""
-    kinds = set()
-    for title in titles:
-        if "hybrid" in title.casefold():
-            kinds.add("hybrid")
-        elif "(D)" in title:
-            kinds.add("diesel")
-        elif "(P)" in title:
-            kinds.add("petrol, not hybrid")
-    return sorted(kinds)
 
 
 def _bounded(repository: Any) -> Any:

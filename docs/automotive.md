@@ -415,8 +415,12 @@ for the actual inventory product. Missing evidence returns `INSUFFICIENT_DATA` w
 clarification; conflicting requirements return `CONFLICTED`. Capacity and filter
 references remain unknown in this MVP, even when other oil evidence exists.
 
-The assistant's `oil_guide` uses reviewed oil matches for an exact configuration before
-consulting supplier selectors. A confirmed oil card is tied to its current warehouse row.
+The assistant's `oil_guide` uses reviewed oil matches for an exact configuration and the
+hand-entered VIN references first. Otherwise it asks `oil_model.py`: Gemini through
+OpenRouter, GPT's small model only when Gemini fails, with car facts only (never the VIN). It
+keeps the first grade named, offers the shop's oils of it as `spec`, and the reply says the
+shop confirms the oil. The Shell, Pakelo and Fuchs selectors are no longer asked for oil by
+the assistant. A confirmed oil card is tied to its current warehouse row.
 The reverse API uses the same approval and viscosity rules for each reviewed configuration.
 
 ## VIN privacy and provider limits
@@ -893,7 +897,7 @@ when the customer starts to write, not when the message is sent.
 | `lookup_codes` | Part numbers, exactly: the brand's own, the shop's and cross numbers, what the crawled parts catalogue says a number is and which cars it lists. |
 | `equivalents` | Rows that share reference numbers with a row (one shared number is flagged as a hint only). |
 | `supplier_parts` | Outside catalogues for this car and part group, through the existing source federation, for at most 6 seconds. |
-| `oil_guide` | The Shell, Pakelo and Fuchs oil selectors: grades, capacity and engine code. |
+| `oil_guide` | Reviewed evidence and VIN references, then the oil lookup of `oil_model.py`: one viscosity grade, standards and an approximate fill quantity. |
 | `car_numbers` | The crawled manufacturer catalogues (MANN-FILTER, NGK and the others in `parts_catalog`): which part numbers they list for this car in one part group, and the shop rows that carry those numbers, whatever car a row's own text names. The model gives the car's words and codes; it then picks the crawled vehicle that is the customer's car (`vehicle_ids`), and only that vehicle's numbers count for `confirmed`. Numbers shorter than five letters and digits are not matched to rows. |
 | `research` | A separate, time-boxed web-search request (`assistant_research.py`): the numbers that fit this car for a part, whether given numbers fit it, or a fact about the car. It runs beside the catalogue search, waits at most `AUTOMOTIVE_RESEARCH_SECONDS` (8 by default), keeps running in the background to fill its cache when it takes longer, and returns findings with the sites that show them and the shop rows that carry the numbers found. Its text comes from web pages, so in what the model sees links (also without `http` or `www`) and e-mail addresses are cut, pages appear by their site only, and a finding whose number is not written like a part number, or is written like a link, is dropped. In the customers' chat a number that could be a phone number (seven digits in a row in a finding's number; in the text, seven digits glued to letters of any script or joined by up to two separators) reaches the model only as a code the shop's rows carry or a number the request asked about: other such findings are dropped, notes and quotes are left out, and any other web text holding such a number (one date or a range of two apart) is left out whole rather than cut, since cutting also took build years and engine sizes. Staff see the numbers in the web text whole. The cache keeps the result as it came. Never a VIN or anything about the customer in a query; 7zap, PartSouq, RealOEM and RockAuto are blocked. Rows found this way are `check`, never `confirmed`. |
 | `shop_info` | The shop's own facts from the site content (phone, address, hours, services), in Georgian and English. |

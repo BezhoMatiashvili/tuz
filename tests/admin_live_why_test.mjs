@@ -90,7 +90,7 @@ test('part numbers: on rows, on none, too short, other revisions and cross numbe
 test('a search that failed says which and why, in the staff\'s words for known errors', () => {
   assert.equal(searchLine({ tool: 'oil_guide', label: 'oil · Toyota Camry 2020',
     error: 'The tool did not answer in time.' }, en.t, en.has),
-  'Oil selectors (oil · Toyota Camry 2020) failed: it did not answer in time.');
+  'Oil lookup (oil · Toyota Camry 2020) failed: it did not answer in time.');
   assert.equal(searchLine({ tool: 'search_catalog', part: ['pads'],
     error: 'The data behind this tool could not be read right now.' }, en.t, en.has),
   'Catalogue search (part «pads») failed: its data could not be read.');
@@ -109,7 +109,7 @@ test('the outside sources say what they answered', () => {
   assert.match(say({ tool: 'supplier_parts', label: 'x', status: 'complete', numbers: 0 }),
     /no part numbers for this car/);
   assert.equal(say({ tool: 'oil_guide', label: 'oil · BMW X5 2012', status: 'engine_ambiguous' }),
-    'Oil selectors (oil · BMW X5 2012): several engines fit and the engine is not known.');
+    'Oil lookup (oil · BMW X5 2012): the engine is not known.');
   assert.match(say({ tool: 'car_numbers', label: 'BMW X5', vehicles: 2, parts: 0, rows: 0 }),
     /vehicles 2, parts 0, rows in the shop 0/);
   assert.match(say({ tool: 'research', label: 'x', status: 'answered', rows: 1 }),

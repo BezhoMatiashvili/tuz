@@ -9,6 +9,7 @@ missing tells the model it cannot answer here, and the turn goes on without it.
 - ``research``: a web search sub-request for numbers, a check of numbers, or a fact about a
   car (``assistant_research.ResearchService``), with the chats it is allowed in.
 - ``site_content``: the shop's own facts for ``shop_info``.
+- ``oil``: which oil a car takes, asked of a model (``oil_model.OilModel``), for ``oil_guide``.
 """
 
 from __future__ import annotations
@@ -60,7 +61,22 @@ def extras_for(settings: Any, chat_service: Any, repository: Any, site: Any = No
                                                        8.0) or 8.0)
         except Exception as exc:
             LOGGER.info("assistant_research_unavailable %s", type(exc).__name__)
+    key = str(getattr(settings, "openrouter_api_key", "") or "")
+    if key:
+        try:
+            extras["oil"] = oil_service(settings, key)
+        except Exception as exc:
+            LOGGER.warning("assistant_oil_unavailable %s", type(exc).__name__)
     return extras
+
+
+def oil_service(settings: Any, key: str) -> Any:
+    """The oil lookup, its answers kept beside the other outside sources' in the cache."""
+    from automotive.oil_model import OilModel
+    from automotive.ttl_cache import SQLiteTTLCache
+
+    path = str(getattr(settings, "automotive_cache_path", "") or "")
+    return OilModel(key, cache=SQLiteTTLCache(path) if path else None)
 
 
 def research_service(settings: Any, chat_service: Any, backend: Any = None) -> Any:

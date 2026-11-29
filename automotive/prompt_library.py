@@ -161,6 +161,11 @@ PROMPTS: tuple[Prompt, ...] = (
             ("მანქანის მონაცემების ველები ხელსაწყოებში. კოდში იცვლება.",
              "The car fields of the tools. Changed in the code."),
             "automotive.assistant_prompt:CAR_FIELDS"),
+    _prompt("oil.system", "bot",
+            ("ზეთის დადგენის ინსტრუქცია", "Oil lookup instructions"),
+            ("ეკითხება AI მოდელს, რომელი ზეთი სჭირდება მანქანას. კოდში იცვლება.",
+             "Asks a model which oil a car takes. Changed in the code."),
+            "automotive.oil_model:SYSTEM"),
     # -- web research inside a turn ---------------------------------------------------------
     _prompt("research.system", "research",
             ("ვებ-ძიების ინსტრუქციები", "Web research instructions"),
