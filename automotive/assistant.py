@@ -95,6 +95,8 @@ KNOWN_ROWS = 60
 HANDLE_LIMIT = 3000
 SOURCED_LIMIT = 800
 RESULT_LIMIT = 24_000
+# oil_guide's answer lists every oil of a grade, which must reach the model uncut.
+OIL_RESULT_LIMIT = 80_000
 MIN_REQUEST_SECONDS = 2.0
 VIN_SECONDS = 6.0
 # A reply that is being written sends something several times a second. Silence this long
@@ -132,6 +134,7 @@ HEDGE = re.compile(
     r"[^.!\n]*(?:გადაა?მოწმ|დაა?ზუსტ(?:ეთ|ოთ|დეს))"
     r"|(?:check|verify|confirm)[^.!\n]*(?:label|bottle|stock|in the shop|with the shop)"
     r"|stock (?:data|figures)", re.IGNORECASE)
+GRADE_ONLY = re.compile(r"\s*(?:SAE\s*)?\d{1,2}W[- ]?\d{2}\s*", re.IGNORECASE)
 PRICE = re.compile(
     r"\d[\d.,]*\s?(?:₾|\$|€|(?:gel|lari|usd|eur)\b|ლარ(?:ი|ის|ად|ით|ში|ზე)?(?![ა-ჰ])"
     r"|лар(?:и|ей|я|ов)?(?![а-яё])|руб(?:лей|ля|ль|\.)?(?![а-яё])|доллар|евро)"
@@ -942,7 +945,9 @@ class AssistantTurn:
             if not failed and call.get("name") == "oil_guide":
                 self._record_oil_guide(payload)
             entry["status"] = "ERROR" if failed else "OK"
-            results[call["id"]] = self._result(call["id"], payload, failed)
+            results[call["id"]] = self._result(
+                call["id"], payload, failed,
+                OIL_RESULT_LIMIT if call.get("name") == "oil_guide" else RESULT_LIMIT)
             record = {"name": call.get("name"), "args": call.get("input"), "rows": rows,
                       "ms": elapsed, "label": entry["label"]}
             if failed:
@@ -996,16 +1001,17 @@ class AssistantTurn:
                               "results you have.")
         return value, round((time.monotonic() - started) * 1000)
 
-    def _result(self, identifier: str, payload: dict, failed: bool) -> dict:
+    def _result(self, identifier: str, payload: dict, failed: bool,
+                limit: int = RESULT_LIMIT) -> dict:
         content = self.redact(_dump(payload))
         rows = payload.get("rows")
-        while len(content) > RESULT_LIMIT and isinstance(rows, list) and len(rows) > 5:
+        while len(content) > limit and isinstance(rows, list) and len(rows) > 5:
             rows = rows[:len(rows) * 2 // 3]
             payload = {**payload, "rows": rows,
                        "shown_rows": f"Only the first {len(rows)} rows are shown; narrow "
                                      "the terms to see the rest."}
             content = self.redact(_dump(payload))
-        if len(content) > RESULT_LIMIT:
+        if len(content) > limit:
             failed, content = True, _dump(ToolError(
                 "The result was too large to return.",
                 "Ask for fewer numbers or narrower terms.").payload())
@@ -1325,6 +1331,16 @@ class AssistantTurn:
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
+    def _wrong_oil(self, row: Any, states: str, evidence: str) -> str:
+        """Why an engine oil cannot stand for what the oil lookup of this turn requires, or ""."""
+        if oil_intake.near_miss(f"{row.name} {states}", self.toolbox.oil_required):
+            return "states another approval than needs.required, not that one."
+        # An oil offered earlier in this chat was shown for it then.
+        if self.toolbox.oil_requirement and GRADE_ONLY.fullmatch(evidence) \
+                and str(row.id) not in (self.memory.get("shown") or []):
+            return "is quoted by its viscosity alone, which shows no approval."
+        return ""
+
     def _barred(self, row: Any, car_label: str) -> str | None:
         """A staff veto in rules.toml for this row and this car. The car is what the VIN
         and the staff form state, unless the model's own name for the car shares no word
@@ -1561,6 +1577,14 @@ class AssistantTurn:
             numbers = " ".join([str(row.code), *map(str, row.cross_codes or ())])
             fields = [row.name, row.vehicle, row.brand, numbers,
                       f"{row.name} {row.vehicle} {row.brand} {numbers}"]
+            # An engine oil's approvals may stand only in what the shop holds beside the row.
+            states = toolbox.oil_states(row) if is_engine_oil(row.name) else ""
+            if is_engine_oil(row.name) and confidence != DEPENDS and (
+                    problem := self._wrong_oil(row, states, evidence)):
+                bad(f"{handle} {problem}", "Remove it, or offer an oil whose name or states "
+                    "shows needs.required and quote that.")
+            if states:
+                fields.append(states)
             if self.audience == "staff":
                 fields.append(str(row.shop_code))
             if not evidence:
@@ -1573,7 +1597,8 @@ class AssistantTurn:
                     "row.",
                     f"Quote a fragment that every row of the entry contains, or give "
                     f"{handle} an entry of its own: name \"{row.name}\", vehicle "
-                    f"\"{row.vehicle}\", brand \"{row.brand}\", numbers {numbers}.")
+                    f"\"{row.vehicle}\", brand \"{row.brand}\", numbers {numbers}"
+                    + (f", states \"{states[:200]}\"." if states else "."))
             if (confidence == "confirmed" and not toolbox.confirmed_part(row, sourced)
                     and not self._verified_oil(product_id, current)):
                 bad(f"{handle} is marked confirmed, but no supplier_parts, oil_guide or "
@@ -1660,8 +1685,11 @@ class AssistantTurn:
                         and not self._verified_oil(product_id, self._current(product_id))):
                     confidence = "check"
                 evidence = _text(item.get("evidence"), 300).strip("\"'`„“”«»")
+                states = self.toolbox.oil_states(row) if is_engine_oil(row.name) else ""
+                if is_engine_oil(row.name) and self._wrong_oil(row, states, evidence):
+                    continue
                 text = f"{row.name} {row.vehicle} {row.brand} {row.code} " \
-                       f"{' '.join(map(str, row.cross_codes or ()))}"
+                       f"{' '.join(map(str, row.cross_codes or ()))} {states}"
                 reason, group = _text(item.get("reason"), 300), _text(item.get("group"), 60)
                 products.append({
                     "handle": handle, "product": product_id, "row": row,

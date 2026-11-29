@@ -347,15 +347,21 @@ decide what is asked.
 - When it returns a specification (a manufacturer reference for this VIN's engine), state the
   approval, the viscosities and any fill quantity from needs; offer its rows, if any, as
   oil_guide's note says; with no rows, hand over.
-- Otherwise rows are the shop's engine oils of the grade needs.grades names, and meets states
-  what each one documents of the standards in needs.approvals. Offer them as spec, with the
-  grade and the row's meets as the reason; give the row's name as evidence. When rows is
-  empty, add one line saying you found no oil with that grade or approval in the shop's
-  catalogue (in Georgian "ამ დაშვების ზეთი კატალოგში ვერ ვიპოვე"), offer no oil
-  (a different approval or grade is not an alternative), outcome nothing_found with "engine
-  oil" in staff.missing. needs.capacity_about_l is approximate: give it only as "about". When
-  needs.grades is given, the engine is settled for this reply: ask nothing about it. A diesel
-  with a particle filter takes only rows whose meets states the standard it needs.
+- Otherwise rows are every engine oil of the grade needs.grades names that the shop carries,
+  those in stock first, and states is what the shop holds about each one's approvals: cross
+  numbers, approval and standard lists, in any spelling. Nothing was filtered out: read name
+  and states yourself. needs.required is what the engine needs, and only oils whose name or
+  states show it are offered: a maker approval or ACEA C class exactly (another number, class
+  or suffix is not it), an API or ILSAC class also through a newer edition of it, any one of
+  several listed classes. Without needs.required any oil of the grade serves. Offer them as
+  spec, with needs.required (or the grade) as the reason and the words of name or states that
+  show it as evidence. When none shows it, add one line saying you found no oil with that
+  grade or approval in the shop's catalogue (in Georgian "ამ დაშვების ზეთი კატალოგში ვერ
+  ვიპოვე"), offer no oil (a different approval or grade is not an alternative), outcome
+  nothing_found with "engine oil" in staff.missing. needs.capacity_about_l is approximate:
+  give it only as "about". When needs.grades is given, the engine is settled for this reply:
+  ask nothing about it. A diesel with a particle filter takes only oils that show an ACEA C
+  class or a maker approval.
 - When oil_guide says the engine is not known, ask once which engine, with one short option for
   each likely engine as size and fuel ("2.0 ბენზინი", "2.0 დიზელი") and one for not sure, then
   call oil_guide again with the answer. If it is still not known, hand over: never ask a second
@@ -374,7 +380,7 @@ decide what is asked.
   will. The reply is these short lines, in the customer's language, each on its own line, and
   no other sentence:
   🚗 the car and its engine
-  🛢 the viscosity, then needs.approvals when oil_guide gives any
+  🛢 the viscosity, then needs.required when oil_guide gives it, and no other approval
   📏 the fill quantity as about so many litres (leave this line out when it is not known)
   ✅ "we offer:", in Georgian "✅ შემოგთავაზებთ:" (leave this line out when no oil is offered)
   for example
@@ -766,8 +772,8 @@ TOOL_DESCRIPTIONS = {
         "them, never from your own knowledge: without them (or an engine code) it answers "
         "that the engine is not known. Use a full engine code only when established. When "
         "the tool returns verified oil rows, use those exact rows. When it names a grade, "
-        "rows holds the shop's engine oils of it and meets what each states of the "
-        "standards the engine needs; rows is empty when none states a required approval. A "
+        "rows holds every engine oil of it, with states, what the shop holds about each "
+        "one's approvals: read them and offer only those that show what the engine needs. A "
         "specification with no rows still states what the engine needs. Call when "
         "outside_sources says it can answer."),
     "car_numbers": (

@@ -1175,8 +1175,8 @@ class ToolTests(unittest.TestCase):
         content, is_error = tool_results(script.requests[1])[0]
         self.assertEqual((content["status"], is_error), ("answered", False), content)
         self.assertEqual(content["needs"], {
-            "grades": ["5W-30"], "sources": [OIL_SOURCE], "approvals": ["API SN"],
-            "capacity_about_l": 4.4})
+            "grades": ["5W-30"], "sources": [OIL_SOURCE], "required": "API SN",
+            "approvals": ["API SN"], "capacity_about_l": 4.4})
         self.assertEqual([item[1] for item in content["rows"]], ["ძრავის ზეთი 5W-30 4L"])
         self.assertIn("Never say that the shop or its staff will check", content["note"])
         self.assertEqual(oil.calls, [{"make": "Toyota", "model": "Camry", "model_year": 2015,
@@ -3051,25 +3051,31 @@ class ApprovalTests(unittest.TestCase):
         return row(f"a{number}", str(7000 + number), name, "UNIVERSAL", "SHELL", "", cross,
                    "40", "2", "0")
 
-    def test_a_required_approval_keeps_only_the_oils_that_state_it_past_the_cut(self):
+    def test_every_oil_of_the_grade_is_listed_with_what_the_shop_holds(self):
         plain = [self.oil_row(n, f"ძრავის ზეთი A{n:02d} 5W30 1L") for n in range(30)]
         rows = [*plain, self.oil_row(40, "ზეთი Z 5W30 4L", "MB-Approval 229.5/BMW LL-01"),
-                self.oil_row(41, "ზეთი Y LL01FE 5W30 1L"),
                 self.oil_row(42, "ზეთი X 5W30 1L", "MB 229.31, 229.51")]
         content = self.guide(("MB 229.5", "MB 229.3"), rows)
-        self.assertEqual([item[1] for item in content["rows"]], ["ზეთი Z 5W30 4L"])
-        self.assertEqual(content["rows"][0][-1], "MB 229.5")
-        self.assertIn("every row states it", content["note"])
-        # LL-01 and LL-01 FE are two approvals.
-        content = self.guide(("BMW Longlife-01 FE", "BMW Longlife-01"), rows)
-        self.assertEqual([item[1] for item in content["rows"]], ["ზეთი Y LL01FE 5W30 1L"])
-        content = self.guide(("GM dexos1",), rows)
-        self.assertNotIn("rows", content)
-        self.assertIn("no engine oil of this grade in the shop's catalogue states it",
-                      content["note"])
-        self.assertIn("nothing_found", content["note"])
+        self.assertEqual(content["columns"], ["id", "name", "brand", "store", "warehouse",
+                                              "pack_litres", "states"])
+        states = {item[1]: item[-1] for item in content["rows"]}
+        self.assertEqual(len(states), 32)  # past the cut a search answer has
+        self.assertEqual(states["ზეთი Z 5W30 4L"], "MB-Approval 229.5/BMW LL-01")
+        self.assertEqual(content["needs"]["required"], "MB 229.5")
+        self.assertNotIn("approvals", content["needs"])  # a customer's line names one
+        self.assertIn("none filtered out", content["note"])
+        staff = self.guide(("MB 229.5", "MB 229.3"), rows, audience="staff")
+        self.assertEqual(staff["needs"]["approvals"], ["MB 229.5", "MB 229.3"])
 
-    def test_package_research_counts_towards_an_approval_while_it_matches_the_product(self):
+    def test_the_largest_grade_reaches_the_model_uncut(self):
+        cross = "API SP/ACEA C3/BMW LL-04/MB-Approval 229.51/VW 502 00 505 01/Porsche C30" * 2
+        rows = [self.oil_row(n, f"ძრავის ზეთი სინთეტური MOTOR OIL {n:03d} 5W30 4L", cross)
+                for n in range(170)]
+        content = self.guide(("Porsche C30",), rows)
+        self.assertEqual(len(content["rows"]), 170)
+        self.assertNotIn("shown_rows", content)
+
+    def test_package_research_is_shown_only_while_it_matches_the_product(self):
         rows = [self.oil_row(1, "ზეთი HELIX 5W30 1L"), self.oil_row(2, "ზეთი OTHER 5W30 1L")]
 
         class Researched(Repository):
@@ -3083,49 +3089,90 @@ class ApprovalTests(unittest.TestCase):
 
             def oil_package_research(self, grades):
                 return [{"source_product_id": "a1", "catalog_fingerprint": self.fingerprint,
-                         "sae_grade": "5W-30", "approvals": ["MB 229.5"],
+                         "sae_grade": "5W-30", "approvals": ["Porsche C20"],
                          "specifications": []}]
 
-        content = self.guide(("MB 229.5",), rows, Researched(rows, "now"))
-        self.assertEqual([item[1] for item in content["rows"]], ["ზეთი HELIX 5W30 1L"])
-        content = self.guide(("MB 229.5",), rows, Researched(rows, "older"))
-        self.assertNotIn("rows", content)
+        content = self.guide(("Porsche C20",), rows, Researched(rows, "now"))
+        self.assertEqual([item[-1] for item in content["rows"]], ["Porsche C20", ""])
+        content = self.guide(("Porsche C20",), rows, Researched(rows, "older"))
+        self.assertEqual([item[-1] for item in content["rows"]], ["", ""])
+        # A quote of the research passes the finish check, though the row itself lacks it.
+        asked = Script(says(use("oil_guide", self.ASKED)),
+                       done(products=[product("r1", confidence="spec", evidence="Porsche C20")],
+                            outcome="offered"))
+        result = run(service(asked, rows=rows, repository=Researched(rows, "now"),
+                             oil=Oil("5W-30", standards=("Porsche C20",))),
+                     "Camry 2015 2.5 ბენზინი ზეთი", dialogue={"audience": "public"})
+        self.assertEqual(len(asked.requests), 2)
+        self.assertEqual([card["product"]["product_name"] for card in result["cards"]],
+                         ["ზეთი HELIX 5W30 1L"])
 
-    def test_an_industry_standard_keeps_the_oils_that_state_it_when_any_does(self):
-        rows = [self.oil_row(1, "ზეთი A 5W30 1L"), self.oil_row(2, "ზეთი B 5W30 SP 1L", "API SP"),
-                self.oil_row(3, "ზეთი C 5W30 1L", "API SL")]
-        content = self.guide(("API SN", "ILSAC GF-5"), rows)
-        names = [item[1] for item in content["rows"]]
-        self.assertEqual(names, ["ზეთი B 5W30 SP 1L"])  # a newer edition covers an older one
-        self.assertEqual(content["rows"][0][-1], "API SN")
-        self.assertEqual(content["needs"]["approvals"], ["API SN"])
-        # API/ILSAC wording no oil states leaves the grade's oils, named by grade alone.
-        content = self.guide(("API Certification Seal",), rows)
-        self.assertEqual(len(content["rows"]), 3)
-        self.assertNotIn("approvals", content["needs"])
-        # An approval that cannot be read leaves a customer no oil; staff see the grade's.
-        content = self.guide(("Porsche A40",), rows)
-        self.assertNotIn("rows", content)
-        self.assertEqual(content["needs"]["approvals"], ["Porsche A40"])
-        self.assertIn("The engine requires Porsche A40", content["note"])
-        self.assertEqual(len(self.guide(("Porsche A40",), rows, audience="staff")["rows"]), 3)
+    def test_a_near_miss_offered_as_spec_is_sent_back(self):
+        rows = [self.oil_row(1, "ზეთი X 5W30 1L", "MB 229.51"),
+                self.oil_row(2, "ზეთი Z 5W30 1L", "MB-Approval 229.5")]
+        script = Script(
+            says(use("oil_guide", self.ASKED)),
+            done(products=[product("r1", confidence="spec", evidence="229.51")],
+                 outcome="offered"),
+            done(products=[product("r2", confidence="spec", evidence="229.5")],
+                 outcome="offered"))
+        result = run(service(script, rows=rows, oil=Oil("5W-30", standards=("MB 229.5",))),
+                     "Camry 2015 2.5 ბენზინი ზეთი", dialogue={"audience": "public"})
+        self.assertEqual([card["product"]["product_name"] for card in result["cards"]],
+                         ["ზეთი Z 5W30 1L"])
+        self.assertIn("another approval than needs.required",
+                      json.dumps(tool_results(script.requests[2]), ensure_ascii=False))
 
-    def test_a_ford_number_no_oil_states_falls_back_to_its_base_standard(self):
-        rows = [self.oil_row(1, "ზეთი A 5W30 1L"), self.oil_row(2, "ზეთი B 5W30 1L", "API SP")]
-        content = self.guide(("WSS-M2C946-A", "API SN", "ILSAC GF-5"), rows)
-        self.assertEqual([item[1] for item in content["rows"]], ["ზეთი B 5W30 1L"])
-        self.assertIn("Offer rows as spec", content["note"])
-        self.assertEqual(content["needs"]["approvals"], ["API SN"])  # not the Ford number
-        staff = self.guide(("WSS-M2C946-A", "API SN"), rows, audience="staff")
-        self.assertEqual(staff["needs"]["approvals"], ["WSS-M2C946-A", "API SN"])
-        # An oil stating Ford's number is the only one offered, as before.
-        stated = [*rows, self.oil_row(3, "ზეთი C 5W30 1L", "WSS-M2C946-A")]
-        content = self.guide(("WSS-M2C946-A", "API SN"), stated)
-        self.assertEqual([item[1] for item in content["rows"]], ["ზეთი C 5W30 1L"])
-        self.assertEqual(content["needs"]["approvals"], ["WSS-M2C946-A"])
-        # No base standard named, or another maker's approval: nothing is offered.
-        for standards in (("WSS-M2C950-A",), ("MB 229.51", "API SN")):
-            self.assertNotIn("rows", self.guide(standards, rows))
+    def test_an_oil_quoted_by_its_viscosity_alone_is_sent_back(self):
+        rows = [self.oil_row(1, "ზეთი X 5W30 1L", "ACEA C3"),
+                self.oil_row(2, "ზეთი Z 5W30 1L", "Porsche C30")]
+        script = Script(
+            says(use("oil_guide", self.ASKED)),
+            done(products=[product("r1", confidence="listed", evidence="5W30")],
+                 outcome="offered"),
+            done(products=[product("r2", confidence="spec", evidence="Porsche C30")],
+                 outcome="offered"))
+        result = run(service(script, rows=rows, oil=Oil("5W-30", standards=("Porsche C30",))),
+                     "Camry 2015 2.5 ბენზინი ზეთი", dialogue={"audience": "public"})
+        self.assertEqual([card["product"]["product_name"] for card in result["cards"]],
+                         ["ზეთი Z 5W30 1L"])
+        self.assertIn("viscosity alone",
+                      json.dumps(tool_results(script.requests[2]), ensure_ascii=False))
+
+    def test_what_the_engine_requires_of_the_lookups_standards(self):
+        shop = ["1443.83.41/API SP-RC, ILSAC GF-6A", "Ford WSS-M2C945-A"]
+        for standards, required in (
+                (["Porsche C20", "API SP"], "Porsche C20"),
+                (["MB 229.5", "MB 229.3"], "MB 229.5"),
+                (["Mercedes-Benz 229.52"], "Mercedes-Benz 229.52"),
+                (["RN0720"], "RN0720"),
+                (["ACEA C2", "JASO DL-1"], "ACEA C2"),
+                (["API SM", "ILSAC GF-4"], "API SM, ILSAC GF-4"),
+                (["API SM", "API SN", "ILSAC GF-4", "ILSAC GF-5", "ACEA A5"],
+                 "API SM, ILSAC GF-4"),
+                (["Porsche C20 / API SP"], "Porsche C20"),
+                (["VW 502 00; synthetic oil"], "VW 502 00"),
+                (["GM dexos1"], "GM dexos1"),
+                (["VW 502 00-ის მოთხოვნებთან შესაბამისი ზეთი, რეკომენდებული"], "VW 502 00"),
+                (["ACEA A3/B4"], "ACEA A3/B4"),
+                (["SAE 0W-20", "API SP"], "API SP"),
+                (["API Certification Seal", "Honda Genuine Motor Oil"], ""),
+                # Ford and Chrysler build their numbers on API/ILSAC: one no oil shows
+                # gives way to the base listed with it, one an oil shows stays.
+                (["WSS-M2C946-A", "API SN", "ILSAC GF-5"], "API SN, ILSAC GF-5"),
+                (["MS-6395", "API SN"], "API SN"),
+                (["WSS-M2C945-A", "API SN"], "WSS-M2C945-A"),
+                (["WSS-M2C950-A"], "WSS-M2C950-A"),
+                (["BMW Longlife-01 FE", "BMW Longlife-01"], "BMW Longlife-01 FE")):
+            self.assertEqual(assistant_oil_intake.requirement(standards, shop)[0], required,
+                             standards)
+        self.assertEqual(assistant_oil_intake.requirement(["MB 229.5"], [])[1], "mb2295")
+        for text, key, near in (("MB 229.51", "mb2295", True), ("229.3/229.5", "mb2295", False),
+                                ("MB 229.31, 229.5", "mb2295", False), ("dexos2", "dexos1", True),
+                                ("dexos1 Gen 2", "dexos1", False), ("LL-01", "ll01fe", True),
+                                ("(504/7)", "vw50700", False), ("VW 502 00", "vw50400", True),
+                                ("Porsche C20", "vw50800", False), ("MB 229.51", "", False)):
+            self.assertEqual(assistant_oil_intake.near_miss(text, key), near, (text, key))
 
     def test_the_spellings_of_approvals_compare(self):
         for stated, wanted in (("BMW Longlife-04", "(LL04)"), ("VW 504 00", "VW 504.00, 507.00"),

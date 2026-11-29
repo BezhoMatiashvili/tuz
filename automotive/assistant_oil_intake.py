@@ -169,6 +169,65 @@ def bound_approval(standards: list[str]) -> tuple[str, str]:
     return "", ""
 
 
+# Industry classes rank oils; a number of a maker's own, beside them or not, is what binds.
+_INDUSTRY = re.compile(
+    r"\b(?:API|ILSAC|ACEA\s*[AB])[\s:]*[A-Z]*[- ]?\d*[A-Z]?(?:/[A-Z]{1,2}-?\d)*", re.IGNORECASE)
+_SAE = re.compile(r"SAE|\d{1,2}W-?\d{2}", re.IGNORECASE)
+# Ford and Chrysler write their numbers on top of API/ILSAC, and few bottles print every one.
+_ON_API = re.compile(r"M2C[- ]?\d{3}[- ]?[A-Z]\d?|\bMS[- ]?\d{4,5}\b", re.IGNORECASE)
+
+
+def _oldest(classes: list[str]) -> str:
+    """One industry class of each family, the oldest edition listed (a newer one covers it), as
+    an offer names them; ACEA's only when nothing else is listed."""
+    best: dict[str, tuple[int, str]] = {}
+    for value in classes:
+        family = _INDUSTRY.match(value).group()[:3].upper()
+        keys = approval_keys(value)
+        rank = min((series.index(key) for series in _EDITIONS for key in keys if key in series),
+                   default=0)
+        if family not in best or rank < best[family][0]:
+            best[family] = (rank, value)
+    if len(best) > 1:
+        best.pop("ACE", None)
+    return ", ".join(value for _, value in best.values())
+
+
+def requirement(standards: list[str], oils: list[str]) -> tuple[str, str]:
+    """What the engine needs of the lookup's standards, in words an offer may name, and the key
+    it is compared by ("" when it cannot be read): the first maker approval or ACEA C class,
+    else the oldest industry class of each family listed, of which an oil may show any. A Ford
+    or Chrysler number that none of ``oils`` shows gives way to the API/ILSAC listed with it."""
+    industry = list(dict.fromkeys(
+        match.group() for standard in standards for match in _SPEC.finditer(standard)
+        if _INDUSTRY.match(match.group())))
+    shown = [re.sub(r"[^A-Z0-9]", "", text.upper()) for text in oils]
+    for standard in standards:
+        key = bound_approval([standard])[0]
+        if not key and not re.search(r"\d", _SAE.sub("", _INDUSTRY.sub("", standard))):
+            continue  # an industry class, or words without a number
+        number = _ON_API.search(standard)
+        if number and any(value.upper().startswith(("API", "ILSAC")) for value in industry):
+            own = re.sub(r"[^A-Z0-9]", "", number.group().upper())
+            if not any(own in text for text in shown):
+                continue
+        # Name the approval alone, without the industry class or words packed beside it.
+        words = _INDUSTRY.sub("", standard).split(";")[0].strip(" /,&")
+        if key and len(words) > 40:
+            words = next((match.group() for match in _SPEC.finditer(words)), words)
+        return words or standard, key
+    return _oldest(industry), ""
+
+
+def near_miss(text: str, required: str) -> bool:
+    """Whether the text names another approval of the required one's family, and not it: 229.51
+    for 229.5, dexos2 for dexos1. A spelling that cannot be read is no near miss."""
+    family = next((prefix for prefix in _BOUND if required.startswith(prefix)), "")
+    claims = approval_keys(text)
+    return bool(family) and any(claim.startswith(family) for claim in claims) \
+        and not covers(claims, {required})
+
+
 def states_spec(text: str, spec: str) -> bool:
     def key(value: str) -> str:
         return re.sub(r"[^a-z0-9+]", "", value.casefold()).removeprefix("bmw")
