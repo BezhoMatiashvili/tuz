@@ -1665,9 +1665,9 @@ class Toolbox:
                          "offer from them as spec with the grade as evidence. ") +
                      "No other search is needed.")
         else:
-            note += ("The shop's catalogue lists no engine oil of this grade. Say so plainly, "
-                     "naming what the engine needs, and offer no oil: outcome nothing_found, "
-                     "with \"engine oil\" in staff.missing.")
+            note += ("The shop's catalogue lists no engine oil of this grade. Offer no oil: "
+                     "outcome nothing_found with the oil named in staff.missing "
+                     "(\"ძრავის ზეთი\"); the backend writes what the customer reads.")
         note += " Never say that the shop or its staff will check or confirm anything."
         data = {"status": "answered", "needs": needs, "note": note}
         if oils:

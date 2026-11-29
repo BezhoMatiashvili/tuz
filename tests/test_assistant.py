@@ -21,7 +21,7 @@ import httpx
 
 from automotive import assistant_oil_intake, assistant_prompt, stock
 from automotive.api import ConversationTurn, clamp_turn
-from automotive.assistant import HEDGE
+from automotive.assistant import HEDGE, _checked
 from automotive.assistant_tools import (
     FILTER_GROUPS,
     OIL_GROUPS,
@@ -2605,9 +2605,8 @@ class FailureTests(unittest.TestCase):
             run(service(script), "brake pads", dialogue=public)
             self.assertNotIn("shop_closed", context_of(script.requests[0]))
 
-    def test_the_prompt_says_what_to_tell_a_customer_after_hours(self):
-        self.assertIn("When shop_closed is true", assistant_prompt.SYSTEM_PROMPT)
-        self.assertIn("during working hours", assistant_prompt.SYSTEM_PROMPT)
+    def test_the_prompt_says_after_hours_changes_nothing(self):
+        self.assertIn("shop_closed changes nothing", assistant_prompt.SYSTEM_PROMPT)
 
     def test_a_card_without_a_database_ages_with_the_snapshot(self):
         class Down(Repository):
@@ -3234,6 +3233,40 @@ class ApprovalTests(unittest.TestCase):
                     "მარაგშია?")
         self.assertIn("ჩვენი გუნდი", staff["answer"])
 
+    def test_what_cannot_be_offered_is_checked_by_the_staff_not_called_missing(self):
+        missing = {"intent": "none", "note": "oil filter", "phone": "", "missing": ["ფილტრი"]}
+        for dialogue, expected in (
+                ({"audience": "public", "channel": "messenger"}, "შევამოწმებ და დაგიბრუნდებით."),
+                ({"audience": "public"},
+                 "შევამოწმებ და დაგიბრუნდებით, მომწერეთ ტელეფონის ნომერი.")):
+            result = run(service(Script(done(reply="ასეთი ნაწილი ვერ ვიპოვე.",
+                                             outcome="nothing_found", staff=missing))),
+                         "რადიატორი", dialogue=dialogue)
+            self.assertEqual(result["answer"], expected, dialogue)
+            self.assertEqual((result["outcome"], result["cards"]), ("nothing_found", []))
+        # A part of the request that was found stays on offer; the rest is checked.
+        script = Script(done(products=[product("r5", confidence="spec", evidence="5W-30")],
+                             reply="აი ზეთი. ფილტრი კატალოგში ვერ ვიპოვე.", outcome="offered",
+                             staff=missing))
+        result = run(service(script), "ზეთი და ფილტრი",
+                     dialogue={"audience": "public", "channel": "messenger",
+                               "memory": {"handles": {"r5": "p5"}}})
+        self.assertEqual(result["answer"], "აი ზეთი.\nფილტრი: შევამოწმებ და დაგიბრუნდებით.")
+        self.assertEqual(len(result["cards"]), 1)
+        # Staff read what the model wrote.
+        staff = run(service(Script(done(reply="ვერ ვიპოვე.", outcome="nothing_found"))),
+                    "რადიატორი")
+        self.assertEqual(staff["answer"], "ვერ ვიპოვე.")
+
+    def test_a_reply_never_says_the_shop_lacks_something(self):
+        script = Script(done(reply="სამწუხაროდ, ვერ ვიპოვე.", outcome="chat"),
+                        done(reply="რომელი ნაწილი გნებავთ.", outcome="chat"))
+        result = run(service(script), "რამე გაქვთ?", dialogue={"audience": "public"})
+        self.assertEqual((result["answer"], len(script.requests)), ("რომელი ნაწილი გნებავთ.", 2))
+        self.assertEqual(
+            _checked("🚗 Camry\n✅ შემოგთავაზებთ:", ["ზეთის ფილტრი"], "შევამოწმებ."),
+            "🚗 Camry\nზეთის ფილტრი: შევამოწმებ.\n✅ შემოგთავაზებთ:")
+
     def test_a_reply_keeps_its_lines(self):
         reply = "🚗 Camry 2015 · 2.5 ბენზინი\n\n🛢 5W-30  ·  API SN\n📏 დაახლოებით 4.4 ლ"
         result = run(service(Script(done(reply=reply))), "ზეთი")
@@ -3425,7 +3458,7 @@ class CustomerHandoverTests(unittest.TestCase):
         failed = run(service(Script(anthropic.APITimeoutError(REQUEST))), "Camry ზეთი",
                      dialogue=public)
         self.assertEqual((failed["status"], failed["memory"]["phone"]), ("TIMEOUT", ""))
-        self.assertIn("or outcome is handoff", assistant_prompt.SYSTEM_PROMPT)
+        self.assertIn("Never ask for a phone number", assistant_prompt.SYSTEM_PROMPT)
 
 
 class ServerOilFactsTests(unittest.TestCase):

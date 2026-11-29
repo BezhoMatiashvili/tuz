@@ -105,6 +105,10 @@ class TurnAlertsTests(unittest.TestCase):
         self.assertEqual(kinds(turn_alerts(payload(outcome="sold_out", cards=[SOLD, SOLD]), "oil")),
                          [("part_not_found", "sold_out")])
         self.assertFalse(turn_alerts(payload(outcome="sold_out", cards=[SOLD, IN_STORE]), "oil"))
+        # With stock figures too old to say, nothing is known to be on the shelf either.
+        unknown = {"availability_status": "UNKNOWN"}
+        self.assertEqual(kinds(turn_alerts(payload(outcome="sold_out", cards=[unknown]), "oil")),
+                         [("part_not_found", "sold_out")])
 
     def test_a_part_missing_from_an_answer_that_offered_others(self):
         turn = turn_alerts(payload(outcome="offered", cards=[IN_STORE],

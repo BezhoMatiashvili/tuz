@@ -132,6 +132,8 @@ CACHE_SECONDS = 10.0
 TEXT_LIMIT = 4000  # what the engine reads of one turn's text (messenger_engine.MESSAGE_LIMIT)
 # The worker's own part of a chat's engine_state: the options and the parts view of its last
 # reply. ``messenger_engine.clean_state`` drops unknown keys, so the engine never sees it.
+# The alarms of a turn that hands its chat to the staff (live_alerts.turn_alerts' reasons).
+HANDOVER_REASONS = ("handoff", "nothing_found", "sold_out", "partial")
 CHANNEL_KEY = "_messenger"
 CHANNEL_BYTES = 40_000
 VIEW_CARDS = 60
@@ -1269,16 +1271,20 @@ class MessengerWorker:
         finally:
             done.set()
         alerts = getattr(result, "alerts", None) or TurnAlerts()
-        handoffs = tuple(draft for draft in alerts.drafts if draft.reason == "handoff")
-        recorded = bool(handoffs and self._raise_alerts(psid, replace(
-            alerts, drafts=handoffs, phone="")))
+        # A hand-over's alarms are on record before its words are sent: the switch below and a
+        # staff member's attention depend on it.
+        handoffs = any(draft.reason in HANDOVER_REASONS for draft in alerts.drafts)
+        recorded = handoffs and self._raise_alerts(psid, alerts)
         if handoffs:
             LOGGER.info("messenger_handoff recorded=%s", recorded)
         try:
             saving = self._reply_turn(burst, reply_id, reply, channel, settings, choice, result)
             # The staff take the chat over once the customer has read so: the bot stays out of
-            # it until one of them switches it on again. Only when their alarm is on record.
-            if recorded and reply.status == "sent":
+            # it until one of them switches it on again. Only when their alarm is on record,
+            # and not while a question of the bot's (about another part) waits for an answer.
+            waiting = (result.public or {}).get("question") and not any(
+                draft.reason == "handoff" for draft in alerts.drafts)
+            if recorded and reply.status == "sent" and not waiting:
                 self._hand_over(psid)
             return saving
         finally:
@@ -1286,8 +1292,8 @@ class MessengerWorker:
                 thread = self.store.get_thread(psid)
                 if not (thread and thread.get("is_admin")):
                     reply.attention = reply.attention or "handoff_unrecorded"
-            self._raise_alerts(psid, replace(alerts, drafts=tuple(
-                draft for draft in alerts.drafts if draft.reason != "handoff")))
+            if not handoffs:
+                self._raise_alerts(psid, alerts)
 
     def _reply_turn(self, burst: _Burst, reply_id: int, reply: _Reply, channel: dict,
                     settings: Mapping[str, Any], choice: Any,

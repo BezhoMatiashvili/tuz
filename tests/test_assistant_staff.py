@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import unittest
-from unittest.mock import patch
 
 from automotive.assistant import NO_STAFF
 from automotive.assistant_tools import STAFF_INTENTS, tool_definitions
@@ -134,29 +133,25 @@ class StaffTests(unittest.TestCase):
                          [("visit_request", "599123456")])
         self.assertEqual(alerts.phone, "599123456")
 
-    def test_after_hours_a_part_not_found_asks_for_a_number_for_the_morning(self):
+    def test_a_website_visitor_is_asked_for_a_number_when_a_part_is_not_found(self):
         def missing_filter():
             return Script(done(reply="ფილტრი ვერ ვიპოვე.", outcome="nothing_found",
                                staff=staff(note="oil filter, Camry 2015", missing=["oil filter"])))
 
-        with patch("automotive.shop_hours.is_open", return_value=False):
-            night = public(missing_filter(), "ზეთის ფილტრი Camry 2015", KNOWN)
-        self.assertEqual(night["memory"]["phone"], "asked")  # the reply asked for one
-        with patch("automotive.shop_hours.is_open", return_value=True):
-            day = public(missing_filter(), "ზეთის ფილტრი Camry 2015", KNOWN)
-            found = public(Script(done()), "გამარჯობა", KNOWN)
-        self.assertEqual(day["memory"]["phone"], "")  # in the day the staff answer it
+        result = public(missing_filter(), "ზეთის ფილტრი Camry 2015", KNOWN)
+        self.assertEqual(result["memory"]["phone"], "asked")  # nobody can write to a visitor
+        found = public(Script(done()), "გამარჯობა", KNOWN)
         self.assertEqual(found["memory"]["phone"], "")
-        with patch("automotive.shop_hours.is_open", return_value=False):
-            nothing_missing = public(Script(done()), "გამარჯობა", KNOWN)
-            given = public(missing_filter(), "ზეთის ფილტრი Camry 2015",
-                           {**KNOWN, "phone": "on_file"})
-        self.assertEqual(nothing_missing["memory"]["phone"], "")
+        given = public(missing_filter(), "ზეთის ფილტრი Camry 2015",
+                       {**KNOWN, "phone": "on_file"})
         self.assertEqual(given["memory"]["phone"], "on_file")  # a number on file stays
+        self.assertEqual(given["answer"], "შევამოწმებ და დაგიბრუნდებით.")
 
     def test_the_next_turn_is_told_whether_a_phone_was_asked_or_given(self):
-        first_script = Script(visit())
-        first = public(first_script, "მინდა მოვიდე ხვალ", KNOWN)
+        coming = public(Script(visit()), "მინდა მოვიდე ხვალ", KNOWN)
+        self.assertEqual(coming["memory"]["phone"], "")  # a visit is asked for no number
+        first_script = Script(done(reply="x", outcome="handoff"))
+        first = public(first_script, "მიწოდება გაქვთ?", KNOWN)
         self.assertNotIn("phone", context_of(first_script.requests[0]))
         self.assertEqual(first["memory"]["phone"], "asked")
         second_script = Script(visit(phone="599123456"))

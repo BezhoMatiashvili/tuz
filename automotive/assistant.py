@@ -70,7 +70,7 @@ from automotive.assistant_tools import (
     typed_tokens,
 )
 from automotive.codes import codes_in_text
-from automotive.live_alerts import clean_phone, search_facts
+from automotive.live_alerts import clean_phone, search_facts, shortfall
 from automotive.model_client import out_of_credit
 from automotive.rules import Rules
 
@@ -153,6 +153,10 @@ OIL_TOTAL = {
 OIL_GRADE_CONFLICT = "Catalog oil grades disagree. Check the package label before offering."
 # What a customer reads when a person at the shop takes the chat over (the owner's words): staff
 # write back on Messenger; a website visitor can only be called.
+# A sentence saying the shop lacks something. A customer reads that it is checked instead.
+NOT_FOUND = re.compile(r"ვერ ვიპოვ|ვერ მოიძებნ|ვერ ვნახ|არ არის მარაგ|არ გვაქვს|ამოწურულ"
+                       r"|შევამოწმებ|not found|couldn't find|could not find|not in stock"
+                       r"|out of stock|не нашел|не нашл|нет в наличии", re.IGNORECASE)
 HANDOVER = {
     "write": {"ka": "დავაზუსტებ და მოგწერთ.", "en": "I'll check and write to you.",
               "ru": "Уточню и напишу вам."},
@@ -161,6 +165,13 @@ HANDOVER = {
     "number": {"ka": "დავაზუსტებ და დაგირეკავთ, მომწერეთ ტელეფონის ნომერი.",
                "en": "I'll check and call you. Please send me your phone number.",
                "ru": "Уточню и позвоню вам. Напишите, пожалуйста, номер телефона."},
+    # What the shop cannot offer: the customer is told it is checked, not that it is missing.
+    "check": {"ka": "შევამოწმებ და დაგიბრუნდებით.", "en": "I'll check and get back to you.",
+              "ru": "Проверю и вернусь к вам."},
+    "check_number": {
+        "ka": "შევამოწმებ და დაგიბრუნდებით, მომწერეთ ტელეფონის ნომერი.",
+        "en": "I'll check and get back to you. Please send me your phone number.",
+        "ru": "Проверю и вернусь к вам. Напишите, пожалуйста, номер телефона."},
 }
 OIL_LABEL_CHECK = {
     "ka": ("კატალოგში ამ ზეთს ორი განსხვავებული სიბლანტე აქვს მითითებული. "
@@ -307,6 +318,15 @@ def _question(value: Any) -> dict | None:
 
 def _sentences(text: str) -> list[str]:
     return [part for part in re.split(r"(?<=[.!?…])\s+", text) if part]
+
+
+def _checked(answer: str, missing: list[str], words: str) -> str:
+    """``answer`` without what it says is missing, and a line saying that is being checked."""
+    lines = [kept for line in answer.split("\n") if (kept := " ".join(
+        sentence for sentence in _sentences(line) if not NOT_FOUND.search(sentence)))]
+    # Before an oil offer's "✅" heading, which stays next to the cards it introduces.
+    at = next((i for i, line in enumerate(lines) if line.startswith("✅")), len(lines))
+    return "\n".join([*lines[:at], f"{', '.join(missing)}: {words}", *lines[at:]])
 
 
 # The step of a turn each engine method belongs to: where an unexpected error came from, for the
@@ -1502,6 +1522,14 @@ class AssistantTurn:
                 "Choose other rows, or say that nothing suitable was found and give "
                 "suggestions.")
         staff = self._staff(raw.get("staff"), bad)
+        # What the shop cannot offer is said in the backend's words (_respond), never as missing.
+        said = self.audience == "public" and raw.get("outcome") not in (
+            "handoff", "nothing_found", "sold_out") and not staff["missing"] \
+            and NOT_FOUND.search(reply)
+        if said:
+            bad(f"The reply says something is missing (\"{said.group()}\").",
+                "Use outcome nothing_found or sold_out, or name it in staff.missing: the "
+                "backend writes what the customer reads.")
         if errors:
             return errors, None
         return [], {
@@ -1656,7 +1684,8 @@ class AssistantTurn:
         kept = ""
         for sentence in _sentences(reply):
             if PRICE.search(sentence) or self._handles(sentence) \
-                    or (self.audience == "public" and HEDGE.search(sentence)) \
+                    or (self.audience == "public" and (HEDGE.search(sentence)
+                                                       or NOT_FOUND.search(sentence))) \
                     or len(kept) + len(sentence) + 1 > REPLY_LIMIT:
                 continue
             kept = f"{kept} {sentence}".strip()
@@ -1847,14 +1876,6 @@ class AssistantTurn:
         if decision["outcome"] == "offered" and not asked:
             if quote := self._oil_quote(decision.get("oil_quote"), cards, language):
                 reply = f"{reply}\n{quote}".strip()
-        # A person at the shop takes the chat over: the same short words every time, and no
-        # question or button. A turn that failed is not one (it keeps its own words).
-        if status is None and self.audience == "public" and decision["outcome"] == "handoff":
-            known = (decision.get("staff") or NO_STAFF)["phone"] \
-                or self.memory.get("phone") == "on_file"
-            kind = "write" if self.messenger else "call" if known else "number"
-            decision = {**decision, "question": None, "suggestions": []}
-            asked, suggestions, reply = None, [], HANDOVER[kind][language]
         answer = reply
         if asked and asked["text"] not in reply:
             answer = f"{reply}\n{asked['text']}".strip()
@@ -1865,6 +1886,28 @@ class AssistantTurn:
             outcome = "asked" if asked else "nothing_found"
         elif outcome == "asked" and not asked:
             outcome = "offered" if cards else "chat"
+        # A person at the shop takes the chat over. A turn that failed is not one (it keeps its
+        # own words).
+        staff = decision.get("staff") or NO_STAFF
+        handover = "" if status is not None or self.audience != "public" else (
+            "handoff" if decision["outcome"] == "handoff"
+            else shortfall(outcome, cards, staff["missing"]))
+        if handover:
+            known = staff["phone"] or self.memory.get("phone") == "on_file"
+            number = "" if self.messenger or known else "_number"
+            if handover == "handoff":
+                kind = "write" if self.messenger else "call" if known else "number"
+            else:
+                kind = "check" + number
+            if handover == "partial":
+                # What was found is offered; for the rest the customer reads that it is checked.
+                answer = _checked(answer, staff["missing"], HANDOVER[kind][language])
+            else:
+                # The same short words every time, with nothing to tap and nothing to offer.
+                asked, cards, groups, labels = None, [], [], []
+                answer = HANDOVER[kind][language]
+                decision = {**decision, "question": None, "suggestions": [], "products": []}
+            decision = {**decision, "handover": handover}
         for item in decision.get("removed") or []:
             self.diagnostics["removed"].append({"product": item["product"],
                                                 "rule": ("oil_grade_conflict" if item["reason"]
@@ -1972,19 +2015,9 @@ class AssistantTurn:
             return "on_file"
         if getattr(self, "phone_rejected", False) and state != "on_file":
             return ""  # what the customer typed was not taken: the next turn may ask again
-        if self.messenger and decision.get("outcome") == "handoff":
-            return state  # the staff write back in the chat: no number was asked for
-        if staff["intent"] != "none" and state != "on_file":
-            return "asked"
-        # A customer handed over to the staff is asked for a number too. A failed turn
-        # (keep_question) is a hand-over that asked for nothing.
-        if (self.audience == "public" and state != "on_file" and not decision.get("keep_question")
-                and decision.get("outcome") == "handoff"):
-            return "asked"
-        # After hours a reply that could not offer a part asks for a number, so the staff can
-        # send the details in the morning (a website visitor cannot be answered otherwise).
-        if (self._shop_closed() and state != "on_file" and (
-                staff["missing"] or decision.get("outcome") in ("nothing_found", "sold_out"))):
+        # The website asks for a number when it hands a chat over; on Messenger the staff write
+        # back in the chat. A failed turn (keep_question) asked for nothing.
+        if decision.get("handover") and not self.messenger and state != "on_file":
             return "asked"
         return state
 

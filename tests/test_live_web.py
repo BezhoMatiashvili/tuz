@@ -519,7 +519,7 @@ class StoreHookTests(StoreCase):
         _, who, message, payload, language = [e for e in spy.events if e[0] == "turn"][0]
         self.assertEqual((who, message, language), (identifier, "Camry 2015 წინა ხუნდები", "ka"))
         self.assertEqual((payload["outcome"], payload["engine_status"]), ("nothing_found", "OK"))
-        self.assertIn("ვერ ვიპოვე", payload["answer"])
+        self.assertIn("შევამოწმებ და დაგიბრუნდებით", payload["answer"])
 
     def test_through_the_recorder_a_part_the_bot_cannot_find_is_one_alarm(self):
         fake = FakeStore()

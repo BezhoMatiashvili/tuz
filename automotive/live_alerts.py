@@ -24,6 +24,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from automotive import stock
+
 KINDS = ("part_not_found", "visit_request", "service_booking", "needs_staff")
 REASONS = ("", "nothing_found", "sold_out", "partial", "handoff", "failed", "phone")
 # The engine's own statuses of a turn that produced an answer for the customer.
@@ -187,8 +189,19 @@ def _missing(staff: Mapping[str, Any]) -> list[str]:
 
 
 def _sellable(card: Any) -> bool:
-    """A card the customer can act on: anything but a row known to be out of stock."""
-    return isinstance(card, Mapping) and card.get("availability_status") != "UNAVAILABLE"
+    """A card the customer can act on: a row known to be in the shop or at its warehouse."""
+    return isinstance(card, Mapping) and card.get("availability_status") in (
+        stock.IN_STORE, stock.WITHIN_HOURS)
+
+
+def shortfall(outcome: Any, cards: list, missing: Any) -> str:
+    """Why a reply could not give the customer what they asked for: nothing_found, sold_out or
+    partial (``missing`` names parts), else ""."""
+    if outcome == "nothing_found" and not cards:
+        return "nothing_found"
+    if outcome == "sold_out" and not any(_sellable(card) for card in cards):
+        return "sold_out"
+    return "partial" if missing else ""
 
 
 # -- why the bot found nothing -------------------------------------------------------------------
@@ -542,13 +555,7 @@ def turn_alerts(payload: Mapping[str, Any] | None, message: Any, *,
     outcome = data.get("outcome")
     missing = _missing(staff)
     drafts: list[AlertDraft] = []
-    reason = ""
-    if outcome == "nothing_found" and not cards:
-        reason = "nothing_found"
-    elif outcome == "sold_out" and not any(_sellable(card) for card in cards):
-        reason = "sold_out"
-    elif missing:
-        reason = "partial"
+    reason = shortfall(outcome, cards, missing)
     detail = turn_detail(data) if reason or outcome == "handoff" else {}
     if reason:
         wanted = ", ".join(missing) or note or words
