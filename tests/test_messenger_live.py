@@ -35,6 +35,7 @@ class FakeLive:
         self.turns: list[tuple] = []
         self.available = True
         self.broken = False
+        self.raised: list = []  # what the real store returns for alarms it confirmed
 
     def usable(self) -> bool:
         return self.available
@@ -43,7 +44,7 @@ class FakeLive:
         if self.broken:
             raise RuntimeError("database is down: 599 12 34 56")
         self.turns.append((channel, chat_key, turn))
-        return []
+        return list(self.raised)
 
 
 class LiveWorkerCase(WorkerCase):
@@ -69,6 +70,30 @@ class WorkerAlarmTests(LiveWorkerCase):
         mid, results = self.turn()
         self.assertEqual(results, {PSID: "failed"})
         self.assertEqual([item[1] for item in self.live.turns], [PSID])
+
+    def test_a_handover_switches_the_chat_off_once_the_customer_has_read_it(self):
+        self.live.raised = ["alarm"]
+        self.engine.results = [with_alerts(AlertDraft("needs_staff", "handoff", "stock?"))]
+        self.turn()
+        self.assertEqual(len(self.graph.sends()), 1)  # the words go out before the switch
+        self.assertFalse(self.store.threads[PSID]["bot_enabled"])
+        self.assertIn(("messenger:handoff", "messenger.chat_off"),
+                      [item[:2] for item in self.store.audits])
+
+    def test_a_chat_stays_on_without_a_recorded_alarm_or_a_sent_reply(self):
+        handoff = AlertDraft("needs_staff", "handoff", "stock?")
+        self.engine.results = [with_alerts(handoff)]
+        self.turn()  # the alarm was not confirmed: nobody would know to answer
+        self.assertTrue(self.store.threads[PSID]["bot_enabled"])
+        self.live.raised = ["alarm"]
+        self.engine.results = [with_alerts(PADS)]
+        self.turn()  # no hand-over
+        self.assertTrue(self.store.threads[PSID]["bot_enabled"])
+        self.graph.errors["send_message"] = [
+            GraphError(400, 190, 460, "OAuthException", "Error validating access token")]
+        self.engine.results = [with_alerts(handoff)]
+        self.turn()
+        self.assertTrue(self.store.threads[PSID]["bot_enabled"])
 
     def test_a_turn_without_an_alarm_records_nothing(self):
         self.turn()
@@ -147,6 +172,14 @@ class EngineAlertTests(unittest.TestCase):
                          [("visit_request", "wants to come tomorrow", "599123456")])
         self.assertEqual(result.alerts.phone, "599123456")
         self.assertEqual(result.state["memory"]["phone"], "on_file")  # saved with the chat
+
+    def test_a_handover_reaches_the_customer_in_the_fixed_words(self):
+        script = Script(done(reply="ჩვენი გუნდი დაგეხმარებათ.", outcome="handoff"))
+        result = self.engine(script).respond({"memory": KNOWN}, "მარაგშია?")
+        self.assertEqual(result.status, "ok", result.public)
+        self.assertEqual(result.public["answer"], "დავაზუსტებ და მოგწერთ.")
+        self.assertEqual([(d.kind, d.reason) for d in result.alerts.drafts],
+                         [("needs_staff", "handoff")])
 
     def test_the_customers_own_words_are_redacted_before_they_are_kept(self):
         script = Script(done(reply="ვერ ვიპოვე.", outcome="nothing_found"))

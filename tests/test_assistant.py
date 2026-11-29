@@ -3214,6 +3214,26 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(result["answer"], "აი ხუნდები.")
         self.assertEqual(len(script.requests), 2)
 
+    def test_a_handover_reads_the_same_words_wherever_the_customer_is(self):
+        for dialogue, expected in (
+                ({"audience": "public", "channel": "messenger"}, "დავაზუსტებ და მოგწერთ."),
+                ({"audience": "public"},
+                 "დავაზუსტებ და დაგირეკავთ, მომწერეთ ტელეფონის ნომერი."),
+                ({"audience": "public", "memory": {"phone": "on_file"}},
+                 "დავაზუსტებ და დაგირეკავთ.")):
+            result = run(service(Script(done(reply="ჩვენი გუნდი დაგეხმარებათ.",
+                                             outcome="handoff"))),
+                         "მარაგშია?", dialogue=dialogue)
+            self.assertEqual(result["answer"], expected, dialogue)
+            self.assertEqual((result["outcome"], result["quick_replies"]), ("handoff", []))
+            asked_phone = "asked" if "ნომერი" in expected else dialogue.get(
+                "memory", {}).get("phone", "")
+            self.assertEqual(result["memory"]["phone"], asked_phone, dialogue)
+        # Staff read what the model wrote.
+        staff = run(service(Script(done(reply="ჩვენი გუნდი დაგეხმარებათ.", outcome="handoff"))),
+                    "მარაგშია?")
+        self.assertIn("ჩვენი გუნდი", staff["answer"])
+
     def test_a_reply_keeps_its_lines(self):
         reply = "🚗 Camry 2015 · 2.5 ბენზინი\n\n🛢 5W-30  ·  API SN\n📏 დაახლოებით 4.4 ლ"
         result = run(service(Script(done(reply=reply))), "ზეთი")

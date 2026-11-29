@@ -349,6 +349,16 @@ class FakeStore:
                                   else json.loads(json.dumps(state, ensure_ascii=False)))
         return True
 
+    def set_thread_switch(self, psid, enabled, actor, *, expected_version=None, client_ip=None):
+        self._hit("set_thread_switch")
+        thread = self.threads.get(psid)
+        if thread is None:
+            return None
+        thread.update(bot_enabled=bool(enabled), version=thread["version"] + 1)
+        self.audit(actor, "messenger.chat_on" if enabled else "messenger.chat_off",
+                   mask_psid(psid), {"version": thread["version"]})
+        return self._row(thread)
+
     def flag_attention(self, psid, reason, *, needs=True, actor=None, client_ip=None) -> bool:
         self._hit("flag_attention")
         thread = self.threads.get(psid)

@@ -79,8 +79,11 @@ class ConversationStore:
     def __init__(self, chat_service: Any, search_service: Any, *,
                  ttl_seconds: float = 1800, turn_seconds: float = 30,
                  maximum: int = 20, clock: Any = time.monotonic,
-                 chat_log: Any = None, audience: str = "staff", live: Any = None) -> None:
+                 chat_log: Any = None, audience: str = "staff", live: Any = None,
+                 channel: str = "web") -> None:
         self.chat_log = chat_log
+        # Where a public reader is: Messenger, where the staff can write back, or the website.
+        self.channel = channel
         # The Live chats recorder (``live_web.LiveRecorder``) of the website's visitors: what
         # they and the bot say, the alarms of a turn, and staff's switch for one visitor.
         # Every call to it is best-effort; None for every other conversation.
@@ -474,7 +477,7 @@ class ConversationStore:
             tapped = choice if isinstance(choice, int) and not isinstance(choice, bool) else None
             state = {"memory": copy.deepcopy(conversation.get("memory")),
                      "choice": tapped if tapped and tapped > 0 else None,
-                     "audience": self.audience,
+                     "audience": self.audience, "channel": self.channel,
                      "vin_source": "message" if conversation.get("vin_typed") else "form",
                      "pending": copy.deepcopy(conversation["pending"]),
                      "reset_fitment": reset_fitment,

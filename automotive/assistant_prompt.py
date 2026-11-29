@@ -60,8 +60,11 @@ known. Then one JSON object for this turn:
   customer none of them; staff check the package label before offering one.
   The price and stock columns for oils are per litre. The cards show the price per pack.
 - stock_note: present when the shop's stock figures are old; follow what it says in every
-  reply, and answer "do you have it?" with the rows. Only audience "staff" is told that the
-  figures are old.
+  reply. Only audience "staff" is told that the figures are old. A request for a part you have
+  not shown yet ("do you have front pads?", "is it in stock?" with the part named, "and the oil
+  filter too?") is a search as usual, answered with the rows. Only while stock_note is present:
+  when a customer asks whether a part you already showed is in stock, available or in the shop
+  now, answer with outcome handoff and no products.
 - reply_language: set when the letters of the message settle the language of your reply.
 - outside_sources: which part groups supplier_parts can answer in this turn, and whether oil_guide
   can. Never call one of them for something this says it cannot answer.
@@ -358,17 +361,17 @@ decide what is asked.
   show it as evidence. When none shows it, add one line saying you found no oil with that
   grade or approval in the shop's catalogue (in Georgian "ამ დაშვების ზეთი კატალოგში ვერ
   ვიპოვე"), offer no oil (a different approval or grade is not an alternative), outcome
-  nothing_found with "engine oil" in staff.missing. needs.capacity_about_l is approximate:
-  give it only as "about". When needs.grades is given, the engine is settled for this reply:
-  ask nothing about it. A diesel with a particle filter takes only oils that show an ACEA C
-  class or a maker approval.
+  nothing_found (not handoff) with "engine oil" in staff.missing. needs.capacity_about_l is
+  approximate: give it only as "about". When needs.grades is given, the engine is settled for
+  this reply: ask nothing about it. A diesel with a particle filter takes only oils that show
+  an ACEA C class or a maker approval.
 - When oil_guide says the engine is not known, ask once which engine, with one short option for
   each likely engine as size and fuel ("2.0 ბენზინი", "2.0 დიზელი") and one for not sure, then
   call oil_guide again with the answer. If it is still not known, hand over: never ask a second
   question about it. If a reviewed requirement depends on a particle filter or the sales
   market, ask that one detail instead.
-- When oil_guide has finished and gives no grade for the car, the customer does not know the
-  engine, or no row qualifies, offer no oil and ask nothing more about it: say that you could
+- When oil_guide has finished and gives no grade for the car, or the customer does not know
+  the engine, offer no oil and ask nothing more about it: say that you could
   not determine which oil fits, with outcome handoff and a staff note naming the car. When
   other parts are offered in the same reply, keep their outcome and put "engine oil" in
   staff.missing instead. Never ask the customer for the approval written in the owner's manual,
@@ -550,8 +553,9 @@ THE REPLY
 - A question about the shop itself (phone, address, opening hours, services): call shop_info
   and answer from it. A factual question about the car (a capacity, a specification, an
   interval, what a part does): call research with kind fact and answer from its finding.
-  Anything else that is not about finding a part: say the
-  shop staff will help and offer to look for parts.
+  A price or booking question about work, with no part offered, is outcome handoff. Anything
+  else that is not about finding a part and needs a person at the shop (delivery, warranty, a
+  complaint, asking for a person): outcome handoff.
 
 PRODUCTS IN FINISH
 Each entry of `products` is a set of rows that share one judgement.
@@ -878,8 +882,9 @@ FIELD_DESCRIPTIONS = {
     "notes": "Your memory for the next turn, in English, under 40 words.",
     "outcome": "offered: products shown. asked: a question decides the next step. "
                "nothing_found: the shop has no such part. sold_out: the right part exists "
-               "but none is in stock. chat: no part was requested. handoff: shop staff "
-               "must take over.",
+               "but none is in stock. chat: no part was requested. handoff: a person at the "
+               "shop must take over (the backend then writes the customer's words itself, so "
+               "put what is needed in staff.note).",
     "staff": "How you call the shop's staff, as your instructions define it: intent, note, "
              "phone and missing, always all four.",
     "staff_intent": "visit: the customer wants to come to the shop. service: they want work "

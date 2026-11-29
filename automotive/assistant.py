@@ -151,6 +151,17 @@ OIL_TOTAL = {
     "ru": "Масло ({packs} × {size:g} л) и фильтр: {total:.2f} ₾ без стоимости работы.",
 }
 OIL_GRADE_CONFLICT = "Catalog oil grades disagree. Check the package label before offering."
+# What a customer reads when a person at the shop takes the chat over (the owner's words): staff
+# write back on Messenger; a website visitor can only be called.
+HANDOVER = {
+    "write": {"ka": "დავაზუსტებ და მოგწერთ.", "en": "I'll check and write to you.",
+              "ru": "Уточню и напишу вам."},
+    "call": {"ka": "დავაზუსტებ და დაგირეკავთ.", "en": "I'll check and call you.",
+             "ru": "Уточню и позвоню вам."},
+    "number": {"ka": "დავაზუსტებ და დაგირეკავთ, მომწერეთ ტელეფონის ნომერი.",
+               "en": "I'll check and call you. Please send me your phone number.",
+               "ru": "Уточню и позвоню вам. Напишите, пожалуйста, номер телефона."},
+}
 OIL_LABEL_CHECK = {
     "ka": ("კატალოგში ამ ზეთს ორი განსხვავებული სიბლანტე აქვს მითითებული. "
            "შეფუთვა უნდა გადავამოწმოთ."),
@@ -397,6 +408,7 @@ class AssistantTurn:
         memory = state.get("memory")
         self.memory: dict = dict(memory) if isinstance(memory, dict) else {}
         self.audience = "public" if state.get("audience") == "public" else "staff"
+        self.messenger = state.get("channel") == "messenger"
         choice = state.get("choice")
         self.choice = choice if isinstance(choice, int) and not isinstance(choice, bool) else None
         self.question = _question(state.get("pending")) or _question(self.memory.get("question"))
@@ -1421,7 +1433,9 @@ class AssistantTurn:
         if len(reply) > REPLY_LIMIT:
             bad(f"reply has {len(reply)} characters; the limit is {REPLY_LIMIT}.",
                 "Shorten it to one to three short sentences. The cards show the products.")
-        hedged = self.audience == "public" and HEDGE.search(reply)
+        # A hand-over's reply is replaced by the fixed words, so nothing of it is judged here.
+        hedged = (self.audience == "public" and raw.get("outcome") != "handoff"
+                  and HEDGE.search(reply))
         if hedged:
             bad(f"The reply sends the customer to check something (\"{hedged.group().strip()}\").",
                 "Leave that sentence out: say nothing about checking, the label, the approval "
@@ -1833,6 +1847,14 @@ class AssistantTurn:
         if decision["outcome"] == "offered" and not asked:
             if quote := self._oil_quote(decision.get("oil_quote"), cards, language):
                 reply = f"{reply}\n{quote}".strip()
+        # A person at the shop takes the chat over: the same short words every time, and no
+        # question or button. A turn that failed is not one (it keeps its own words).
+        if status is None and self.audience == "public" and decision["outcome"] == "handoff":
+            known = (decision.get("staff") or NO_STAFF)["phone"] \
+                or self.memory.get("phone") == "on_file"
+            kind = "write" if self.messenger else "call" if known else "number"
+            decision = {**decision, "question": None, "suggestions": []}
+            asked, suggestions, reply = None, [], HANDOVER[kind][language]
         answer = reply
         if asked and asked["text"] not in reply:
             answer = f"{reply}\n{asked['text']}".strip()
@@ -1950,6 +1972,8 @@ class AssistantTurn:
             return "on_file"
         if getattr(self, "phone_rejected", False) and state != "on_file":
             return ""  # what the customer typed was not taken: the next turn may ask again
+        if self.messenger and decision.get("outcome") == "handoff":
+            return state  # the staff write back in the chat: no number was asked for
         if staff["intent"] != "none" and state != "on_file":
             return "asked"
         # A customer handed over to the staff is asked for a number too. A failed turn

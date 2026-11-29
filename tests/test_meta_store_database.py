@@ -436,6 +436,9 @@ class MetaStoreDatabaseTests(unittest.TestCase):
         self.assertTrue(site.set_admin(OTHER_PSID, True, ADMIN)["is_admin"])
         self.assertEqual(self.audits()[-2][2:4], ("messenger.chat_off", mask_psid(PSID)))
         self.assertEqual(self.audits()[-1][2:4], ("messenger.chat_admin_on", "…5678"))
+        # The bot switches a chat off itself when it hands the chat to the staff.
+        site.set_thread_switch(PSID, True, ADMIN)
+        self.assertFalse(worker.set_thread_switch(PSID, False, "messenger:handoff")["bot_enabled"])
         self.assertTrue(worker.flag_attention(PSID, "engine_failed"))
         self.assertEqual([row["psid"] for row in site.list_threads("attention")], [PSID])
         self.assertEqual([row["psid"] for row in site.list_threads("off")], [PSID])

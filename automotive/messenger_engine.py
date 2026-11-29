@@ -142,7 +142,7 @@ class MessengerConversations(ConversationStore):
                  chat_log: Any = None) -> None:
         super().__init__(_Unprepared(chat_service), search_service, ttl_seconds=ttl_seconds,
                          turn_seconds=turn_seconds, maximum=maximum, clock=clock,
-                         chat_log=chat_log, audience="public")
+                         chat_log=chat_log, audience="public", channel="messenger")
         self.service = chat_service
 
     def export_state(self, identifier: str) -> dict:

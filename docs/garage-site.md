@@ -106,6 +106,11 @@ nothing, in words), migrations `0015_live_chats`, `0016_live_waiting_dismiss` an
   | Part not found | the turn's outcome is `nothing_found`, or `sold_out` with no card that is not out of stock, or the model lists parts it could not offer in an answer that offered others (`finish.staff.missing`: an oil change with the oil found and the filter not) |
   | Wants to visit / wants to book service | the model sets `finish.staff.intent` to `visit` or `service`; it asks once for a phone number, and the number the customer types is added to the same alarm and sounds it again |
   | Bot needs a human | the model chose outcome `handoff`; a website turn ended failed or timed out; a phone number arrived with nothing open |
+
+  A customer handed over reads fixed words in place of the model's: "დავაზუსტებ და მოგწერთ" on
+  Messenger, where the bot then switches itself off for that chat (staff turn it on again with
+  the chat's switch), and on the website "დავაზუსტებ და დაგირეკავთ" with a request for a phone
+  number, since nobody can write to a visitor.
   | Stuck (Messenger) | the chat's existing `needs_attention` flag, with its reason; an employee can clear it |
   | Waiting (Messenger) | the newest customer message is later than the last bot or shop reply, younger than 24 hours (Meta's window for the page's reply; the bot's own `max_reply_age_minutes` only limits what the bot answers), it is not the owner's own chat, and nothing will answer it by itself: the bot is off for that chat, off or paused for everyone, or it has said nothing for 3 minutes (a failed or cut-off reply, a message too old for the bot, one the catch-up job found after the laptop slept) |
 

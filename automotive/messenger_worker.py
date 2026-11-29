@@ -82,7 +82,6 @@ from automotive.messenger_render import (
     cap_notice,
     conflicting_vins_text,
     fallback_text,
-    handoff_recorded_text,
     late_apology,
     media_only_text,
     parse_choice,
@@ -1276,8 +1275,12 @@ class MessengerWorker:
         if handoffs:
             LOGGER.info("messenger_handoff recorded=%s", recorded)
         try:
-            return self._reply_turn(burst, reply_id, reply, channel, settings, choice, result,
-                                    handoff_recorded=recorded)
+            saving = self._reply_turn(burst, reply_id, reply, channel, settings, choice, result)
+            # The staff take the chat over once the customer has read so: the bot stays out of
+            # it until one of them switches it on again. Only when their alarm is on record.
+            if recorded and reply.status == "sent":
+                self._hand_over(psid)
+            return saving
         finally:
             if handoffs and not recorded:
                 thread = self.store.get_thread(psid)
@@ -1288,7 +1291,7 @@ class MessengerWorker:
 
     def _reply_turn(self, burst: _Burst, reply_id: int, reply: _Reply, channel: dict,
                     settings: Mapping[str, Any], choice: Any,
-                    result: Any, *, handoff_recorded: bool = False) -> tuple[dict, dict] | None:
+                    result: Any) -> tuple[dict, dict] | None:
         """Send what the engine answered (the rest of ``_answer_turn``)."""
         psid = burst.psid
         # The engine ran: a non-empty status makes the reply count as a turn for the caps.
@@ -1302,9 +1305,6 @@ class MessengerWorker:
         apology = self._apology(burst, language)
         if result.status == "ok":
             view = result.public
-            if handoff_recorded:
-                note = "\n".join(filter(None, (view.get("note"), handoff_recorded_text(language))))
-                view = {**view, "note": note}
             rendered = render(view, language=language, opening=apology)
             if rendered.messages:
                 sent = self._deliver(burst, rendered.messages, reply_id, reply, done="sent")
@@ -1341,6 +1341,15 @@ class MessengerWorker:
             reply.error_text = reply.error_text or getattr(result, "cause", "")
             return answered, {}
         return unsent, channel
+
+    def _hand_over(self, psid: str) -> None:
+        """Switch the bot off for one chat the staff now answer (dashboard > Live chats turns it
+        on again)."""
+        try:
+            self.store.set_thread_switch(psid, False, "messenger:handoff")
+        except Exception as error:
+            LOGGER.warning("messenger_handoff_switch_failed psid=%s error=%s", mask_psid(psid),
+                           _error_code(error))
 
     def _raise_alerts(self, psid: str, turn: TurnAlerts) -> bool:
         """Return whether Live chats confirmed an alert commit, including an existing alert."""
