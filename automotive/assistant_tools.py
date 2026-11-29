@@ -71,6 +71,7 @@ CROSS_PER_PART = 8  # cross numbers shown per crawled part
 
 SUPPLIER_SECONDS = 6.0  # how long supplier_parts waits for outside sources
 SHOP_OILS = 24  # the shop's oils of the named grades that oil_guide returns
+DRUM_LITRES = 20  # a pack this large is offered after every smaller one
 SETTLE_SECONDS = 0.6  # no outside source running for this long: nothing more is coming
 POLL_SECONDS = 0.1
 SEARCH_LIMIT = 40
@@ -1584,7 +1585,7 @@ class Toolbox:
         if self.vin_engine_conflict and self._decoded_car(configuration):
             return Output({"status": "vehicle_conflict", "note": (
                 "The VIN describes an engine the customer says is not installed. Offer no oil: "
-                "say the shop's team will check which fits, with outcome handoff.")})
+                "say you cannot name the oil for the installed engine, with outcome handoff.")})
         # A code the customer never gave verifies nothing.
         if configuration.get("engine_code") and not self._confirmed_oil_vehicle(
                 vin, configuration).get("engine_code"):
@@ -1612,29 +1613,44 @@ class Toolbox:
                 "check takes a moment and offer to try again.")})
         if answer["status"] != "answered":
             return Output({"status": "no_answer", "note": (
-                "The oil lookup gave no answer. Offer no oil and state no grade: say the shop's "
-                "team will check which oil fits, with outcome handoff, or go on with a grade "
-                "the customer names." if self.audience == "public" else
+                "The oil lookup gave no answer. Offer no oil and state no grade: say you could "
+                "not determine which oil fits, with outcome handoff, or go on with a grade the "
+                "customer names." if self.audience == "public" else
                 "The oil lookup gave no answer: say so and what to check by hand.")})
         needs: dict = {"grades": [answer["grade"]], "sources": [OIL_SOURCE]}
         if answer.get("standards"):
             needs["approvals"] = answer["standards"]
         if answer.get("capacity_l"):
             needs["capacity_about_l"] = answer["capacity_l"]
-        rows = self._shop_oils(needs["grades"])
-        note = ("needs comes from a lookup that neither the maker nor the shop has confirmed: "
-                "do not present it as their confirmation, and say the shop confirms the oil "
-                "before filling. needs.capacity_about_l is approximate: give it only as "
-                "\"about\". ")
-        note += ("Offer rows as spec, with the grade as the reason; no other search is needed. "
-                 "A diesel with a particle filter takes only rows whose own name states the "
-                 "standard it needs (needs.approvals)." if rows else
-                 "The shop lists no engine oil of this grade: name the grade and say the "
-                 "shop's team will check, with outcome handoff.")
+        standards = answer.get("standards") or []
+        bound, required = assistant_oil_intake.bound_approval(standards)
+        rows, meets = self._fitting_oils(answer["grade"], standards)
+        note = ("needs.grades is the viscosity this engine takes and needs.approvals what it "
+                "must meet. needs.capacity_about_l is approximate: give it only as \"about\". ")
+        # Only Ford's fallback returns rows that do not state the required approval.
+        if rows and bound and required not in meets[0]:
+            note += (f"The engine requires {required}; no engine oil of this grade in the shop's "
+                     "catalogue states it, and rows state the API or ILSAC standard under it. "
+                     "Offer rows as check, with the grade and meets as the reason: the approval "
+                     "must be confirmed on the bottle.")
+        elif rows:
+            note += ("rows are the shop's engine oils of this grade, and meets names what each "
+                     "one states of those standards. " + (
+                         f"The engine requires {required}, and every row states it. "
+                         if bound else "") +
+                     "Offer rows as spec, with the grade and meets as the reason and the row's "
+                     "name as evidence; no other search is needed.")
+        else:
+            note += ((f"The engine requires {required}, and no engine oil of this grade in the "
+                      "shop's catalogue states it. " if bound else
+                      "The shop's catalogue lists no engine oil of this grade. ") +
+                     "Say so plainly, naming what the engine needs, and offer no oil: outcome "
+                     "nothing_found, with \"engine oil\" in staff.missing.")
+        note += " Never say that the shop or its staff will check or confirm anything."
         data = {"status": "answered", "needs": needs, "note": note}
         if rows:
-            data["rows"] = Table(rows, [[normalize_grade(row.name)] for row in rows])
-        return Output(data, ("grade",) if rows else ())
+            data["rows"] = Table(rows, [[value] for value in meets])
+        return Output(data, ("meets",) if rows else ())
 
     def _oil_car(self, vin: str | None, configuration: dict) -> dict:
         """The car an oil lookup is about. What the customer stated comes before the VIN's
@@ -1688,8 +1704,8 @@ class Toolbox:
         self.engine_split_car = car_key
         if car_key == self.engine_asked_car and self.audience == "public":
             note = ("You already asked which engine this car has, and it is still not known. "
-                    "Do not ask again: offer no oil and say the shop's team will check which "
-                    "fits, with outcome handoff, a staff note naming the car, and the request "
+                    "Do not ask again: offer no oil and say you cannot name the oil without the "
+                    "engine, with outcome handoff, a staff note naming the car, and the request "
                     "for a phone number that the staff rules ask for.")
         else:
             note = ("The engine is not known, and the oil depends on it. Ask once which "
@@ -1698,13 +1714,58 @@ class Toolbox:
                     "with engine_litres and fuel.")
         return Output({"status": "engine_ambiguous", "note": note})
 
-    def _shop_oils(self, grades: list[str]) -> list[Any]:
-        """The shop's engine oils whose name states one of these grades, stocked first."""
-        wanted = set(grades)
+    def _fitting_oils(self, grade: str, standards: list[str]) -> tuple[list[Any], list[str]]:
+        """The shop's engine oils of this grade, stocked first, and what each states of the
+        standards. An engine bound to an approval gets only the oils that state it; otherwise
+        those that state a standard come first. The whole grade is read before the cut."""
         rows = [row for row in self.index.rows()
-                if normalize_grade(row.name) in wanted and is_engine_oil(row.name)]
-        rows.sort(key=lambda row: ((row.store or 0) <= 0, (row.warehouse or 0) <= 0, row.name))
-        return rows[:SHOP_OILS]
+                if normalize_grade(row.name) == grade and is_engine_oil(row.name)]
+        # Drums come last: a customer fills an engine from bottles.
+        rows.sort(key=lambda row: ((oil_pack(row.name) or 0) >= DRUM_LITRES,
+                                   (row.store or 0) <= 0, (row.warehouse or 0) <= 0, row.name))
+        wanted = [(standard, assistant_oil_intake.approval_keys(standard))
+                  for standard in standards]
+        bound = assistant_oil_intake.bound_approval(standards)[0]
+        needed = {bound} if bound else {key for _, keys in wanted for key in keys}
+        research = self._oil_research(grade)
+        fitting, meets = [], {}
+        for row in rows:
+            # The cross numbers were split on "/", which standards are written with too.
+            claims = assistant_oil_intake.approval_keys(
+                f"{row.name} {'/'.join(row.cross_codes or ())}")
+            entry = research.get(str(row.id))
+            if entry and not assistant_oil_intake.covers(claims, needed):
+                documented = assistant_oil_intake.approval_keys(
+                    " ; ".join([*entry["approvals"], *entry["specifications"]]))
+                if assistant_oil_intake.covers(documented, needed) \
+                        and self._researched(row, entry):
+                    claims |= documented
+            meets[row.id] = ", ".join(standard for standard, keys in wanted
+                                      if assistant_oil_intake.covers(claims, keys))
+            if not bound or assistant_oil_intake.covers(claims, {bound}):
+                fitting.append(row)
+        if not bound:
+            fitting.sort(key=lambda row: not meets[row.id])
+        # Ford writes its own number on top of API/ILSAC, and few bottles print every one. With
+        # none stating it, the oils of that base standard are offered, for the label to be checked.
+        base = [standard for standard, keys in wanted
+                if any(key.startswith(("api", "gf")) for key in keys)]
+        if not fitting and bound.startswith("wss") and base:
+            rows, meets = self._fitting_oils(grade, base)
+            return ([row for row, met in zip(rows, meets) if met], [met for met in meets if met])
+        fitting = fitting[:SHOP_OILS]
+        return fitting, [meets[row.id] for row in fitting]
+
+    def _oil_research(self, grade: str) -> dict[str, dict]:
+        """The package research of this grade by product; each is checked against its product
+        before it counts."""
+        read = getattr(self.repository, "oil_package_research", None)
+        if not callable(read):
+            return {}
+        try:
+            return {str(entry["source_product_id"]): entry for entry in read([grade])}
+        except (OSError, RuntimeError, psycopg.Error):
+            return {}
 
 
 def _bounded(repository: Any) -> Any:

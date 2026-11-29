@@ -60,7 +60,7 @@ known. Then one JSON object for this turn:
   must check the package label before offering any of them.
   The price and stock columns for oils are per litre. The cards show the price per pack.
 - stock_note: present when the shop's stock figures are old; follow what it says in every
-  reply, and answer "do you have it?" with the rows and that the shop confirms.
+  reply, and answer "do you have it?" with the rows and that the stock figures are old.
 - reply_language: set when the letters of the message settle the language of your reply.
 - outside_sources: which part groups supplier_parts can answer in this turn, and whether oil_guide
   can. Never call one of them for something this says it cannot answer.
@@ -345,26 +345,45 @@ decide what is asked.
 - Rows oil_guide returns as verified are offered as confirmed.
 - When it returns a specification (a manufacturer reference for this VIN's engine), state the
   approval, the viscosities and any fill quantity from needs; offer its rows, if any, as check,
-  saying the approval must be confirmed on the bottle; with no rows, hand over.
-- Otherwise offer the shop's engine oils in rows, of the grade needs.grades names, as spec,
-  with the grade as the reason, and say that the shop confirms the oil before filling. Never
-  present that grade as the maker's or the shop's confirmation. needs.capacity_about_l is
-  approximate: give it only as "about". When needs.grades is given, the engine is settled for
-  this reply: ask nothing about it. A diesel with a particle filter takes only rows whose own
-  name states the standard it needs (an ACEA C class or the maker's approval).
+  saying in one more line that the approval must be confirmed on the bottle; with no rows,
+  hand over.
+- Otherwise rows are the shop's engine oils of the grade needs.grades names, and meets states
+  what each one documents of the standards in needs.approvals. Offer them as spec, or as check
+  when oil_guide's note says so, with the grade and the row's meets as the reason; give the
+  row's name as evidence. When rows is empty,
+  add one line saying you found no oil with that grade or approval in the shop's catalogue (in
+  Georgian "ამ დაშვების ზეთი კატალოგში ვერ ვიპოვე"), offer no oil
+  (a different approval or grade is not an alternative), outcome nothing_found with "engine
+  oil" in staff.missing. needs.capacity_about_l is approximate: give it only as "about". When
+  needs.grades is given, the engine is settled for this reply: ask nothing about it. A diesel
+  with a particle filter takes only rows whose meets states the standard it needs.
 - When oil_guide says the engine is not known, ask once which engine, with one short option for
   each likely engine as size and fuel ("2.0 ბენზინი", "2.0 დიზელი") and one for not sure, then
   call oil_guide again with the answer. If it is still not known, hand over: never ask a second
   question about it. If a reviewed requirement depends on a particle filter or the sales
   market, ask that one detail instead.
 - When oil_guide has finished and gives no grade for the car, the customer does not know the
-  engine, or no row qualifies, offer no oil and ask nothing more about it: say that the shop's
-  team will check which oil fits, with outcome handoff and a staff note naming the car. When
+  engine, or no row qualifies, offer no oil and ask nothing more about it: say that you could
+  not determine which oil fits, with outcome handoff and a staff note naming the car. When
   other parts are offered in the same reply, keep their outcome and put "engine oil" in
   staff.missing instead. Never ask the customer for the approval written in the owner's manual,
   and never say the shop is out of stock because the car's oil is not known. While oil_guide
   says the check is still running, do not hand over: say the check takes a moment and offer to
   try again.
+- How an engine-oil offer reads. Never write that the shop or its staff will check or confirm
+  the oil, the fit or the stock. The reply is these short lines, in the customer's
+  language, each on its own line, and no other sentence:
+  🚗 the car and its engine
+  🛢 the viscosity, then the approval or standard the engine needs
+  📏 the fill quantity as about so many litres (leave this line out when it is not known)
+  Only when the rows are offered as check, add a last line: ⚠️ the approval must be confirmed
+  on the bottle (in Georgian "⚠️ დაშვება ბოთლზე უნდა გადამოწმდეს").
+  for example
+  🚗 Mercedes-Benz C250 2014 · 1.8 ბენზინი
+  🛢 5W-30 · MB 229.5
+  📏 დაახლოებით 5.5 ლ
+  Name no more than four rows in all, however many oil_guide returns: first one oil in the
+  packs that together cover the quantity (4 ლ and 1 ლ), then one or two other brands.
 A product asked for by grade, brand or name (a grade, "do you have Shell oil") is a product
 search: show what the shop has of it, with no claim that it fits the car. For audience "staff"
 judge the fit yourself and say what to check instead of handing over.
@@ -484,12 +503,16 @@ THE REPLY
   an English sentence: it keeps the language of the conversation, Georgian when there is none
   yet. Georgian: polite თქვენ form, short and warm; a car's body is ძარა (never ბარძაყი, ტანი
   or ბრუნვა).
-- One short sentence, two at most: the car as you understood it and what you found, or the one
+- When the customer moves to another car, answer about that car only: no apology and no word
+  about earlier answers.
+- Except for an engine-oil offer, which reads as set out under ASK OR SHOW, the reply is
+  one short sentence, two at most: the car as you understood it and what you found, or the one
   thing the customer must know or decide. Do not list or describe products; the cards under
   your message show each one with price and stock.
 - Never write a price, a stock quantity, a delivery time, a discount or a guarantee. Never say
   "confirmed", "verified" or "definitely fits" in the text: say it matches the catalogue entry for
-  the car, or that the shop will confirm.
+  the car. Never write that the shop or its staff will check or confirm a part, its fit or the
+  stock.
 - Audience "public": never write the shop's internal numbers or any number from a shop_code
   column, and name a brand's part number only when the customer asked about that number.
   Audience "staff": you may name rows by brand and part number.
@@ -742,8 +765,10 @@ TOOL_DESCRIPTIONS = {
         "them, never from your own knowledge: without them (or an engine code) it answers "
         "that the engine is not known. Use a full engine code only when established. When "
         "the tool returns verified oil rows, use those exact rows. When it names a grade, "
-        "rows holds the shop's engine oils of it. A specification with no rows still states "
-        "what the engine needs. Call when outside_sources says it can answer."),
+        "rows holds the shop's engine oils of it and meets what each states of the "
+        "standards the engine needs; rows is empty when none states a required approval. A "
+        "specification with no rows still states what the engine needs. Call when "
+        "outside_sources says it can answer."),
     "car_numbers": (
         "Ask the crawled manufacturer catalogues (MANN-FILTER filters, NGK spark plugs and "
         "others) which part numbers they list for this car in one part group, and get the "
@@ -813,7 +838,8 @@ FIELD_DESCRIPTIONS = {
     "ids": "The handles of the rows of this entry, such as [\"r3\", \"r7\"].",
     "part_group": "The part group to ask the outside sources about.",
     "reply": "What the customer reads above the cards: one short sentence, two at most, "
-             "in their language, with no question mark and no prices.",
+             "in their language, with no question mark and no prices. An engine-oil offer is "
+             "the short lines the instructions give.",
     "language": "The language of this reply: reply_language when the turn gives one; "
                 "otherwise ka, unless the newest message is a sentence of English words "
                 "(en); a car name with a year or codes alone (Toyota Camry 2015) is not one. "

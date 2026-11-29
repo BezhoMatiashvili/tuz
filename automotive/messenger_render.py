@@ -6,7 +6,8 @@ of at most 2,000 characters and up to 13 quick replies of at most 20 characters,
 bubble only. This module fits the view into those limits:
 
 - the answer and its note, split at paragraph, then sentence, then line, then word breaks;
-- up to five part lines, under their group headings when the parts are in several groups;
+- up to five parts, two short lines each, under their group headings when the parts are in
+  several groups;
 - the question's answers as quick replies, or as a numbered list when they do not fit;
 - the channel's own fixed notices, in Georgian and English. The assistant itself follows the
   customer's language (Russian included); these texts are only the channel's.
@@ -43,6 +44,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "price_on_request": "ფასი შეთანხმებით",
         "more_button": "მეტის ნახვა",
         "more_line": "კიდევ {count} ნაწილი მოიძებნა.",
+        "stock_unknown": "მარაგი დააზუსტეთ მაღაზიაში.",
         "numbered_hint": "უპასუხეთ ნომრით ან სიტყვებით.",
         "late": "ბოდიშს გიხდით დაგვიანებული პასუხისთვის.",
         "fallback": "ბოდიში, პასუხის მომზადება ახლა ვერ მოხერხდა.",
@@ -80,6 +82,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "more_button": "Show more",
         "more_line": "{count} more parts found.",
         "more_line_one": "1 more part found.",
+        "stock_unknown": "Please ask the shop about stock.",
         "numbered_hint": "Reply with a number or in your own words.",
         "late": "Sorry for the late reply.",
         "fallback": "Sorry, we could not prepare an answer just now.",
@@ -357,24 +360,25 @@ def bot_failed_text(language: Any) -> str:
 # -- parts ---------------------------------------------------------------------------------
 
 
-def card_line(card: Any, language: Any) -> str:
-    """Format one public card with its brand, SAP code, price and availability."""
+def card_line(card: Any, language: Any, *, stock: bool = True) -> str:
+    """One public card in two short lines: the part and its brand, then its price, SAP code
+    and, with ``stock``, its availability."""
     if not isinstance(card, dict):
         return ""
     lang = text_language(language)
     name = _one_line(card.get("name")) or _one_line(card.get("fits"))
     if not name:
         return ""
-    parts = [name]
     brand = _one_line(card.get("brand"))
-    if brand:
-        parts.append(brand)
+    if brand and brand.casefold() not in name.casefold():
+        name = f"{name} ({brand})"
+    details = [price_text(card.get("price"), lang)]
     sap_code = _one_line(card.get("sap_code"))
     if sap_code:
-        parts.append(STRINGS[lang]["js.chat.sap_code"].format(code=sap_code))
-    parts += [price_text(card.get("price"), lang), availability_text(card.get("availability"),
-                                                                      lang)]
-    return "• " + " — ".join(parts)
+        details.append(STRINGS[lang]["js.chat.sap_code"].format(code=sap_code))
+    if stock:
+        details.append(availability_text(card.get("availability"), lang))
+    return f"• {name}\n   " + " · ".join(details)
 
 
 def price_text(value: Any, language: Any) -> str:
@@ -410,23 +414,30 @@ def _cards(view: dict, lang: str, start: int) -> tuple[str, int, int]:
               if isinstance(entry, dict) and isinstance(entry.get("id"), str)
               and _one_line(entry.get("label"))}
     headed = len(groups) > 1
+    # When nothing is known about the stock of any of them, that is said once, not per part.
+    unknown = all(card.get("availability") not in ("in_stock", "soon", "unavailable")
+                  for card in page)
     lines: list[str] = []
     current = None
+    headed_now = False
     for card in page:
         group = card.get("group")
         if headed and group in groups and group != current:
             heading = groups[group]
             heading = heading if heading[-1:] in ".:!?" else heading + ":"
             lines.append(("\n" if lines else "") + heading)
-            current = group
-        line = card_line(card, lang)
+            current, headed_now = group, True
+        line = card_line(card, lang, stock=not unknown)
         if line:
-            lines.append(line)
+            lines.append(("\n" if lines and not headed_now else "") + line)
+            headed_now = False
     remaining = max(0, total - start - len(page))
+    texts = TEXTS[lang]
     if remaining and lines:
-        texts = TEXTS[lang]
         line = texts.get("more_line_one") if remaining == 1 else None
-        lines.append(line or texts["more_line"].replace("{count}", str(remaining)))
+        lines.append("\n" + (line or texts["more_line"].replace("{count}", str(remaining))))
+    if unknown and lines:
+        lines.append("\nℹ️ " + texts["stock_unknown"])
     return "\n".join(lines), len(page), remaining
 
 

@@ -134,11 +134,25 @@ class SplitTests(unittest.TestCase):
 class CardTests(unittest.TestCase):
     def test_a_part_line_in_georgian_and_english(self):
         self.assertEqual(card_line(card(sap_code="000123"), "ka"),
-                         f"• სამუხრუჭე ხუნდი წინა — SATO — SAP კოდი: 000123 — "
-                         f"45.50{NBSP}₾ — მარაგშია")
+                         f"• სამუხრუჭე ხუნდი წინა (SATO)\n   45.50{NBSP}₾ · SAP კოდი: 000123 · "
+                         "მარაგშია")
         self.assertEqual(card_line(card(price=None, availability="soon", brand=""), "en"),
-                         "• სამუხრუჭე ხუნდი წინა — Price on request — At the warehouse, 1-2 hours")
+                         "• სამუხრუჭე ხუნდი წინა\n"
+                         "   Price on request · At the warehouse, 1-2 hours")
         self.assertEqual(card_line(card(name="", fits=""), "ka"), "")
+        # A brand the name already states is not written twice.
+        self.assertTrue(card_line(card(name="ზეთი SHELL HELIX", brand="Shell"), "ka")
+                        .startswith("• ზეთი SHELL HELIX\n"))
+
+    def test_unknown_stock_is_said_once_under_the_parts(self):
+        cards = [card("ზეთი 1", availability="unknown"), card("ზეთი 2", availability="unknown")]
+        text = text_of(render(view(cards=cards, total=2), language="ka"))
+        self.assertEqual(text.count("მარაგი დააზუსტეთ მაღაზიაში."), 1)
+        self.assertNotIn("· დააზუსტეთ", text)
+        mixed = [card("ზეთი 1"), card("ზეთი 2", availability="unknown")]
+        text = text_of(render(view(cards=mixed, total=2), language="ka"))
+        self.assertIn("დააზუსტეთ მაღაზიაში", text)
+        self.assertNotIn("ℹ️", text)
 
     def test_prices_and_availability(self):
         self.assertEqual(price_text(1234.5, "ka"), f"1{NBSP}234.50{NBSP}₾")
@@ -158,7 +172,8 @@ class CardTests(unittest.TestCase):
         text = text_of(reply)
         self.assertEqual(text.count("• "), 5)
         self.assertIn("ნაწილი 5", text)
-        self.assertIn("ნაწილი 5 — SATO — SAP კოდი: 000005", text)
+        self.assertIn("ნაწილი 5 (SATO)\n", text)
+        self.assertIn("SAP კოდი: 000005", text)
         self.assertNotIn("ნაწილი 6", text)
         self.assertIn("კიდევ 3 ნაწილი მოიძებნა.", text)
         self.assertEqual(reply.messages[-1]["quick_replies"],
@@ -168,7 +183,8 @@ class CardTests(unittest.TestCase):
         following = render(view(answer="ნაპოვნია 8 ნაწილი.", cards=cards, total=8),
                            language="ka", offset=reply.next_offset)
         self.assertEqual(text_of(following).count("• "), 3)
-        self.assertIn("ნაწილი 6 — SATO — SAP კოდი: 000006", text_of(following))
+        self.assertIn("ნაწილი 6 (SATO)\n", text_of(following))
+        self.assertIn("SAP კოდი: 000006", text_of(following))
         self.assertNotIn("ნაპოვნია 8", text_of(following))  # the answer is not repeated
         self.assertNotIn("quick_replies", following.messages[-1])
         self.assertIsNone(following.next_offset)
@@ -274,7 +290,8 @@ class RenderTests(unittest.TestCase):
         check_messages(self, reply)
         self.assertEqual(text_of(reply).split("\n\n"), [
             "ბოდიშს გიხდით დაგვიანებული პასუხისთვის.", "ნაპოვნია ერთი ნაწილი.",
-            "მარაგი დაზუსტდება.", f"• სამუხრუჭე ხუნდი წინა — SATO — 45.50{NBSP}₾ — მარაგშია"])
+            "მარაგი დაზუსტდება.",
+            f"• სამუხრუჭე ხუნდი წინა (SATO)\n   45.50{NBSP}₾ · მარაგშია"])
         self.assertEqual(reply.next_offset, None)
 
     def test_an_empty_view_sends_nothing(self):

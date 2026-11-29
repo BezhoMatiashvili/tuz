@@ -418,9 +418,13 @@ references remain unknown in this MVP, even when other oil evidence exists.
 The assistant's `oil_guide` uses reviewed oil matches for an exact configuration and the
 hand-entered VIN references first. Otherwise it asks `oil_model.py`: Gemini through
 OpenRouter, GPT's small model only when Gemini fails, with car facts only (never the VIN). It
-keeps the first grade named, offers the shop's oils of it as `spec`, and the reply says the
-shop confirms the oil. The Shell, Pakelo and Fuchs selectors are no longer asked for oil by
-the assistant. A confirmed oil card is tied to its current warehouse row.
+keeps the first grade named and reads every engine oil of it in the catalogue. When a standard
+binds the engine (a maker approval or an ACEA C class), only oils that state it are offered,
+from their name, cross numbers or current package research; otherwise those that state a
+standard come first. The reply is three short lines (car, grade and approval, approximate
+litres) and says nothing about staff checking. The Shell, Pakelo and Fuchs selectors are no
+longer asked for oil by the assistant. A confirmed oil card is tied to its current warehouse
+row.
 The reverse API uses the same approval and viscosity rules for each reviewed configuration.
 
 ## VIN privacy and provider limits

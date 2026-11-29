@@ -112,6 +112,60 @@ def oil_candidate(name: str, code: str) -> bool:
                                    and not re.search(OIL_EXCLUSIONS, name, re.IGNORECASE))
 
 
+# An engine bound to one of these takes only an oil that states it: maker approvals and the
+# low-ash ACEA C classes. API, ILSAC and ACEA A/B classes only rank the oils.
+_BOUND = ("mb2", "vw", "ll", "dexos", "wss", "aceac")
+# Editions of one standard, oldest first: a newer one covers an older.
+_EDITIONS = (("apisj", "apisl", "apism", "apisn", "apisp", "apisq"),
+             ("gf4", "gf5", "gf6", "gf7"))
+
+
+def approval_keys(text: str) -> set[str]:
+    """The approvals and standards a text names, each in one comparable spelling."""
+    text = re.sub(r"long[\s-]?life[\s-]?", "LL-", text, flags=re.IGNORECASE)
+    keys = set()
+    for match in _SPEC.finditer(text):
+        key = re.sub(r"[^a-z0-9+]", "", match.group().casefold()).removeprefix("bmw")
+        key = re.sub(r"^mbapproval", "mb", key)
+        key = re.sub(r"^ilsacgf(\d)[ab]?$", r"gf\1", key)
+        if not key.startswith("acea"):
+            keys.add(re.sub(r"gen\d$", "", key))
+    # One prefix often names several numbers: "MB 229.31, 229.51", "VW 504.00 507.00".
+    if re.search(r"(?<![a-z])MB(?![a-z])", text, re.IGNORECASE):
+        keys.update(f"mb{series}{number}" for series, number in
+                    re.findall(r"(?<![\d.])(22[6-9])\.(\d{1,2})(?![\d.])", text))
+    if re.search(r"(?<![a-z])VW(?![a-z])", text, re.IGNORECASE):
+        keys.update(f"vw{series}{number}" for series, number in
+                    re.findall(r"(?<![\d.])(50\d)[ .]?(0\d)(?![\d.])", text))
+    for classes in re.findall(r"ACEA[\s:]*((?:[ABC]\d[\s/,]*)+)", text, re.IGNORECASE):
+        keys.update(f"acea{name.casefold()}" for name in re.findall(r"[ABC]\d", classes, re.I))
+    # Oil names write them bare: "ECT C2/C3", "(C2/3)", "C-3", and VW's "(504/507)", "504/7".
+    for classes in re.findall(r"(?<![\w.])C-?([1-6](?:\s*/\s*C?-?[1-6])*)(?![\w.])", text,
+                              re.IGNORECASE):
+        keys.update(f"aceac{number}" for number in re.findall(r"[1-6]", classes))
+    for first, second in re.findall(
+            r"(?<![\d.])(50[2-9])\s*/\s*(50[2-9]|[2-9])(?![\d.])", text):
+        keys.update((f"vw{first}00", f"vw50{second[-1]}00"))
+    return keys
+
+
+def covers(claims: set[str], wanted: set[str]) -> bool:
+    """Whether the claims meet any of the wanted approvals or standards."""
+    return any(key in claims or any(
+        key in series and claims.intersection(series[series.index(key):])
+        for series in _EDITIONS) for key in wanted)
+
+
+def bound_approval(standards: list[str]) -> tuple[str, str]:
+    """The first approval among the standards that the engine is bound to, as its comparable
+    key and its own words; two empty strings when there is none."""
+    for standard in standards:
+        for key in sorted(approval_keys(standard)):
+            if key.startswith(_BOUND):
+                return key, standard
+    return "", ""
+
+
 def states_spec(text: str, spec: str) -> bool:
     def key(value: str) -> str:
         return re.sub(r"[^a-z0-9+]", "", value.casefold()).removeprefix("bmw")

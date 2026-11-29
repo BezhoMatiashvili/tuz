@@ -182,6 +182,14 @@ def _text(value: Any, limit: int = 4000) -> str:
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
+def _lines(value: Any, limit: int = 4000) -> str:
+    """Like ``_text``, but the lines stay: a reply may be laid out in short ones."""
+    if not isinstance(value, str):
+        return ""
+    lines = (" ".join(line.split()) for line in value.splitlines())
+    return "\n".join(line for line in lines if line)[:limit]
+
+
 def _block(block: Any) -> dict:
     if isinstance(block, dict):
         return block
@@ -405,6 +413,7 @@ class AssistantTurn:
         if changed and not found and not new_vin and self.vin_typed:
             self.vin = None
         reset = changed or new_vin or state.get("reset_fitment") is True
+        self.new_vin = new_vin
         self.followup = self._followup_state(previous, stated, saved, reset)
         self.facts: dict = {}
         self.history = [entry for entry in history or [] if isinstance(entry, dict)][-12:]
@@ -1099,6 +1108,11 @@ class AssistantTurn:
             tapped = {"index": self.choice, **{key: value for key, value in options[
                 self.choice - 1].items() if value}}
         vin = self._vin_facts()
+        # The history shows every VIN as the same mark: unsaid, the model takes its answer about
+        # the last car for a mistake and apologises for it.
+        if vin and self.new_vin and "note" not in vin:
+            vin = {**vin, "note": "Another VIN than before, so another car. The earlier answers "
+                                  "were right for their own car."}
         self.toolbox.decoded_vehicle = self.facts
         self.toolbox.stated_vehicle = self.form
         vehicle = self.followup["vehicle"]
@@ -1343,7 +1357,7 @@ class AssistantTurn:
                 "Send language, car_label, products, question, options, suggestions, "
                 "reply, notes, outcome and staff.")
             return errors, None
-        reply = _text(raw.get("reply"))
+        reply = _lines(raw.get("reply"))
         question, options = _asked(raw)
         engine_choices = {}
         # Staff pick among the sources' own engine titles. A customer cannot, and keeps the
