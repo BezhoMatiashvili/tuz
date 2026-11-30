@@ -3173,6 +3173,29 @@ class ApprovalTests(unittest.TestCase):
                                 ("Porsche C20", "vw50800", False), ("MB 229.51", "", False)):
             self.assertEqual(assistant_oil_intake.near_miss(text, key), near, (text, key))
 
+    def test_an_approval_no_oil_shows_gives_way_to_a_listed_one_of_the_same_maker(self):
+        listed = ["BMW Longlife-14 FE+", "BMW Longlife-17 FE+", "ACEA C5"]
+        for shop, required in (
+                (["ზეთი BMW TWIN POWER TURBO 0W20 LL17 FE"], "BMW Longlife-17 FE+"),
+                (["PAKELO 0W-20 BMW LL-17FE+"], "BMW Longlife-17 FE+"),
+                (["X LL-14FE+", "Y LL-17FE+"], "BMW Longlife-14 FE+"),
+                (["Z ACEA C5"], "BMW Longlife-14 FE+"),  # another family is no stand-in
+                ([], "BMW Longlife-14 FE+")):
+            self.assertEqual(assistant_oil_intake.requirement(listed, shop)[0], required, shop)
+        rows = [self.oil_row(1, "ზეთი BMW 5W30 LL17 FE 1L"),
+                self.oil_row(2, "ზეთი Z 5W30 1L", "BMW LL-01")]
+        script = Script(
+            says(use("oil_guide", self.ASKED)),
+            done(products=[product("r1", confidence="spec", evidence="LL17 FE")],
+                 outcome="offered"))
+        result = run(service(script, rows=rows,
+                             oil=Oil("5W-30", standards=tuple(listed))),
+                     "Camry 2015 2.5 ბენზინი ზეთი", dialogue={"audience": "public"})
+        self.assertEqual(tool_results(script.requests[1])[0][0]["needs"]["required"],
+                         "BMW Longlife-17 FE+")
+        self.assertEqual([card["product"]["product_name"] for card in result["cards"]],
+                         ["ზეთი BMW 5W30 LL17 FE 1L"])
+
     def test_the_spellings_of_approvals_compare(self):
         for stated, wanted in (("BMW Longlife-04", "(LL04)"), ("VW 504 00", "VW 504.00, 507.00"),
                                ("VW 507.00", "VW 504 00 507 00"), ("GM dexos1", "dexos1 Gen 3"),
@@ -3336,12 +3359,13 @@ class OilGuideRowsTests(unittest.TestCase):
         self.assertEqual(oil.calls[1]["displacement_l"], 2.5)
         self.assertEqual(oil.calls[1]["fuel"], "petrol")
 
-    def test_an_engine_asked_about_once_is_then_handed_over(self):
+    def test_an_engine_still_unknown_is_asked_once_more_or_handed_over(self):
         oil = Oil()
         memory = self.ask_engine(oil)
         asked = car(make="Toyota", model="Camry", year=2018)
         content, memory = self.turn("არ ვიცი", asked, oil, memory=memory, choice=3)
         self.assertIn("already asked", content["note"])
+        self.assertIn("ask once more", content["note"])  # when they only did not say
         self.assertIn("handoff", content["note"])
         self.assertEqual(oil.calls, [])
         # Another car is asked about afresh.

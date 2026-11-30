@@ -111,10 +111,10 @@ nothing, in words), migrations `0015_live_chats`, `0016_live_waiting_dismiss` an
   Messenger, where the bot then switches itself off for that chat (staff turn it on again with
   the chat's switch), and on the website "დავაზუსტებ და დაგირეკავთ" with a request for a phone
   number, since nobody can write to a visitor. What the shop cannot offer (nothing found or sold
-  out) is handed over the same way with "შევამოწმებ და დაგიბრუნდებით"; when only some of the
-  request is missing, what was found is offered and the missing parts are named with those words.
-  A question about another part still waiting for an answer keeps the bot on. A visit is answered
-  with a welcome and no request for a number.
+  out) reads "შევამოწმებ და დაგიბრუნდებით" and alarms the staff, but the bot stays on and the
+  customer may go on asking; when only some of the request is missing, what was found is offered
+  and the missing parts are named with those words. A visit is answered with a welcome and no
+  request for a number.
   | Stuck (Messenger) | the chat's existing `needs_attention` flag, with its reason; an employee can clear it |
   | Waiting (Messenger) | the newest customer message is later than the last bot or shop reply, younger than 24 hours (Meta's window for the page's reply; the bot's own `max_reply_age_minutes` only limits what the bot answers), it is not the owner's own chat, and nothing will answer it by itself: the bot is off for that chat, off or paused for everyone, or it has said nothing for 3 minutes (a failed or cut-off reply, a message too old for the bot, one the catch-up job found after the laptop slept) |
 

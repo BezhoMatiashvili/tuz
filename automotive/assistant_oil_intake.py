@@ -132,7 +132,8 @@ def approval_keys(text: str) -> set[str]:
         key = re.sub(r"^mbapproval", "mb", key)
         key = re.sub(r"^ilsacgf(\d)[ab]?$", r"gf\1", key)
         if not key.startswith("acea"):
-            keys.add(re.sub(r"gen\d$", "", key))
+            # BMW has no "14 FE" or "17 FE" without the plus: oil names often drop it.
+            keys.add(re.sub(r"^ll(14|17)fe$", r"ll\1fe+", re.sub(r"gen\d$", "", key)))
     # One prefix often names several numbers: "MB 229.31, 229.51", "VW 504.00 507.00".
     if re.search(r"(?<![a-z])MB(?![a-z])", text, re.IGNORECASE):
         keys.update(f"mb{series}{number}" for series, number in
@@ -196,12 +197,16 @@ def _oldest(classes: list[str]) -> str:
 def requirement(standards: list[str], oils: list[str]) -> tuple[str, str]:
     """What the engine needs of the lookup's standards, in words an offer may name, and the key
     it is compared by ("" when it cannot be read): the first maker approval or ACEA C class,
-    else the oldest industry class of each family listed, of which an oil may show any. A Ford
-    or Chrysler number that none of ``oils`` shows gives way to the API/ILSAC listed with it."""
+    else the oldest industry class of each family listed, of which an oil may show any. When
+    none of ``oils`` shows that first one, a later one of the same maker that an oil shows
+    stands instead. A Ford or Chrysler number that no oil shows gives way to the API/ILSAC
+    listed with it."""
     industry = list(dict.fromkeys(
         match.group() for standard in standards for match in _SPEC.finditer(standard)
         if _INDUSTRY.match(match.group())))
     shown = [re.sub(r"[^A-Z0-9]", "", text.upper()) for text in oils]
+    claims = set().union(*map(approval_keys, oils))
+    first, family = None, ""
     for standard in standards:
         key = bound_approval([standard])[0]
         if not key and not re.search(r"\d", _SAE.sub("", _INDUSTRY.sub("", standard))):
@@ -215,8 +220,15 @@ def requirement(standards: list[str], oils: list[str]) -> tuple[str, str]:
         words = _INDUSTRY.sub("", standard).split(";")[0].strip(" /,&")
         if key and len(words) > 40:
             words = next((match.group() for match in _SPEC.finditer(words)), words)
-        return words or standard, key
-    return _oldest(industry), ""
+        found = words or standard, key
+        if first is None:
+            first = found
+            family = next((prefix for prefix in _BOUND if key.startswith(prefix)), "")
+            if not family or covers(claims, {key}):
+                break
+        elif key.startswith(family) and covers(claims, {key}):
+            return found
+    return first or (_oldest(industry), "")
 
 
 def near_miss(text: str, required: str) -> bool:

@@ -1722,13 +1722,16 @@ class Toolbox:
         return bool(words and words.search(self.customer_vehicle_text))
 
     def _engine_unknown(self, car_key: str) -> Output:
-        """The oil depends on an engine nobody has named: ask once, then hand over."""
+        """The oil depends on an engine nobody has named: ask, once more when the customer only
+        did not say it, then hand over."""
         self.engine_split_car = car_key
         if car_key == self.engine_asked_car and self.audience == "public":
-            note = ("You already asked which engine this car has, and it is still not known. "
-                    "Do not ask again: offer no oil and say you cannot name the oil without the "
-                    "engine, with outcome handoff, a staff note naming the car, and the request "
-                    "for a phone number that the staff rules ask for.")
+            note = ("You already asked which engine this car has, and it is still not known. If "
+                    "the customer did not say they do not know it and you have asked only once, "
+                    "ask once more in other words, with the same options. Otherwise do not ask: "
+                    "offer no oil and say you cannot name the oil without the engine, with "
+                    "outcome handoff, a staff note naming the car, and the request for a phone "
+                    "number that the staff rules ask for.")
         else:
             note = ("The engine is not known, and the oil depends on it. Ask once which "
                     "engine, with one short option for each likely engine as size and fuel in "

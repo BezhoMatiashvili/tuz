@@ -132,7 +132,8 @@ CACHE_SECONDS = 10.0
 TEXT_LIMIT = 4000  # what the engine reads of one turn's text (messenger_engine.MESSAGE_LIMIT)
 # The worker's own part of a chat's engine_state: the options and the parts view of its last
 # reply. ``messenger_engine.clean_state`` drops unknown keys, so the engine never sees it.
-# The alarms of a turn that hands its chat to the staff (live_alerts.turn_alerts' reasons).
+# The alarms of a turn the staff must follow up (live_alerts.turn_alerts' reasons); only a
+# "handoff" also switches the chat's bot off.
 HANDOVER_REASONS = ("handoff", "nothing_found", "sold_out", "partial")
 CHANNEL_KEY = "_messenger"
 CHANNEL_BYTES = 40_000
@@ -1279,12 +1280,12 @@ class MessengerWorker:
             LOGGER.info("messenger_handoff recorded=%s", recorded)
         try:
             saving = self._reply_turn(burst, reply_id, reply, channel, settings, choice, result)
-            # The staff take the chat over once the customer has read so: the bot stays out of
-            # it until one of them switches it on again. Only when their alarm is on record,
-            # and not while a question of the bot's (about another part) waits for an answer.
-            waiting = (result.public or {}).get("question") and not any(
-                draft.reason == "handoff" for draft in alerts.drafts)
-            if recorded and reply.status == "sent" and not waiting:
+            # A person is needed: the staff take the chat over once the customer has read so, and
+            # the bot stays out of it until one of them switches it on again. Only when their
+            # alarm is on record. A part the shop could not offer only alarms them: the
+            # customer may go on asking.
+            if recorded and reply.status == "sent" and any(
+                    draft.reason == "handoff" for draft in alerts.drafts):
                 self._hand_over(psid)
             return saving
         finally:

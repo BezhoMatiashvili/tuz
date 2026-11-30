@@ -95,19 +95,16 @@ class WorkerAlarmTests(LiveWorkerCase):
         self.turn()
         self.assertTrue(self.store.threads[PSID]["bot_enabled"])
 
-    def test_an_unfound_part_hands_over_unless_a_question_still_waits(self):
+    def test_an_unfound_part_alarms_the_staff_and_leaves_the_bot_on(self):
         self.live.raised = ["alarm"]
-        partial = AlertDraft("part_not_found", "partial", "oil filter", "Toyota Camry 2015")
-
-        def asking(call):
-            turn = TurnAlerts((partial,), "", "ზეთი და ფილტრი", "")
-            return dataclasses.replace(ok(options=("2.0", "2.5"))(call), alerts=turn)
-
-        self.engine.results = [asking]
-        self.turn()  # a question about the oil waits for the customer's answer
-        self.assertTrue(self.store.threads[PSID]["bot_enabled"])
-        self.engine.results = [with_alerts(PADS)]
-        self.turn()  # nothing to offer: the staff check it and take over
+        for reason in ("nothing_found", "sold_out", "partial"):
+            self.engine.results = [with_alerts(AlertDraft("part_not_found", reason, "filter"))]
+            self.turn()  # the customer may go on asking
+            self.assertTrue(self.store.threads[PSID]["bot_enabled"], reason)
+        self.assertEqual(len(self.live.turns), 3)
+        # A person needed in the same turn still takes the chat over.
+        self.engine.results = [with_alerts(PADS, AlertDraft("needs_staff", "handoff", "price?"))]
+        self.turn()
         self.assertFalse(self.store.threads[PSID]["bot_enabled"])
 
     def test_a_turn_without_an_alarm_records_nothing(self):

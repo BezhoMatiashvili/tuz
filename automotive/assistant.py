@@ -1886,8 +1886,8 @@ class AssistantTurn:
             outcome = "asked" if asked else "nothing_found"
         elif outcome == "asked" and not asked:
             outcome = "offered" if cards else "chat"
-        # A person at the shop takes the chat over. A turn that failed is not one (it keeps its
-        # own words).
+        # A person at the shop follows up (the Messenger worker leaves them the chat only for a
+        # handoff). A turn that failed is not one (it keeps its own words).
         staff = decision.get("staff") or NO_STAFF
         handover = "" if status is not None or self.audience != "public" else (
             "handoff" if decision["outcome"] == "handoff"
