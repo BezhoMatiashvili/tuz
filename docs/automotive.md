@@ -615,8 +615,8 @@ and 21:00 Tbilisi time; a card older than 13 hours adds `STOCK_MAY_BE_STALE`.
 
 *The rest of this section is how the older engines choose what to offer and applies only
 when `AUTOMOTIVE_CHAT_ENGINE` is `scripted` or `orchestrated`; the assistant engine reads
-the same stock columns, shows a matching part that is out of stock (marked so) and judges
-fit as its own section describes.*
+the same stock columns, offers a customer only what is in stock (staff are also shown a
+matching part that is out of stock, marked so) and judges fit as its own section describes.*
 
 In chat, an item is offered only when it is **in the store** (`IN_STORE`) or **in TUZ 11**
 (`WITHIN_1_2_HOURS`). Items with zero in both are not offered; if suitable items exist but
@@ -890,8 +890,13 @@ in the code decides what the customer means, which rows fit or what to ask.
    of `rules.toml` is a veto. A failed check goes back to the model with the reason, at
    most twice; after that the valid part of its answer is used.
 6. **No dead end.** Every reply holds parts, or a question with buttons, or next-step
-   buttons. A model or network failure gives an apology with a retry button. A matching
-   part that is out of stock is shown, marked so.
+   buttons. A model or network failure gives an apology with a retry button.
+7. **A customer is offered only what is in stock.** For audience `public` a card needs a
+   count above its minimum in the shop or the warehouse (an oil sold in packs: a whole
+   pack), by the figures last read, however old: an old zero is still no stock. A chosen
+   row without it goes back to the model; one that still remains is dropped, and a part
+   that lost every row is named to be checked. With no card left the turn is `sold_out`.
+   Staff are shown a matching part that is out of stock, marked so.
 
 The reply follows the customer's language (Georgian, English, Russian; Georgian typed in
 Latin letters is answered in Georgian script). Labels of the page stay Georgian or English.

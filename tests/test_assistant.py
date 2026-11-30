@@ -36,6 +36,7 @@ from automotive.categories import category_for_query
 from automotive.chat import ChatService, engine_name
 from automotive.config import Settings
 from automotive.conversations import ConversationStore
+from automotive.live_alerts import turn_alerts
 from automotive.rules import NeverOffer, Rules
 from automotive.site_catalog import Catalog, CatalogStore
 from automotive.vin import vin_checksum
@@ -3280,10 +3281,12 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(result["answer"], expected, dialogue)
             self.assertEqual((result["outcome"], result["cards"]), ("nothing_found", []))
         # A part of the request that was found stays on offer; the rest is checked.
+        cans = [{**item, "stock_store": "9"} if item["source_product_id"] == "p5" else item
+                for item in ROWS]
         script = Script(done(products=[product("r5", confidence="spec", evidence="5W-30")],
                              reply="აი ზეთი. ფილტრი კატალოგში ვერ ვიპოვე.", outcome="offered",
                              staff=missing))
-        result = run(service(script), "ზეთი და ფილტრი",
+        result = run(service(script, rows=cans), "ზეთი და ფილტრი",
                      dialogue={"audience": "public", "channel": "messenger",
                                "memory": {"handles": {"r5": "p5"}}})
         self.assertEqual(result["answer"], "აი ზეთი.\nფილტრი: შევამოწმებ და დაგიბრუნდებით.")
@@ -3728,6 +3731,83 @@ class CustomerHandoverTests(unittest.TestCase):
                      dialogue=public)
         self.assertEqual((failed["status"], failed["memory"]["phone"]), ("TIMEOUT", ""))
         self.assertIn("Never ask for a phone number", assistant_prompt.SYSTEM_PROMPT)
+
+
+class CustomerStockTests(unittest.TestCase):
+    """The owner's rule: a customer is never offered what the shop does not have."""
+
+    MESSENGER = {"audience": "public", "channel": "messenger", "memory": KNOWN}
+
+    def turn(self, *steps, rows=ROWS, dialogue=MESSENGER, message="ხუნდები"):
+        script = Script(*steps)
+        return run(service(script, rows=rows), message, dialogue=dialogue), script
+
+    def pads(self, **values):
+        """Front pads in stock (r1) and rear pads the shop has none of (r3)."""
+        front = product("r1")
+        rear = product("r3", evidence="ხუნდი უკ", group="უკანა ხუნდები")
+        return done(products=[front, rear], reply="აი ხუნდები.",
+                    **{"outcome": "offered", **values})
+
+    def shown(self, result):
+        return [card["product"]["source_product_id"] for card in result["cards"]]
+
+    def test_an_out_of_stock_row_is_sent_back_to_the_model(self):
+        result, script = self.turn(
+            self.pads(), done(products=[product("r1")], reply="აი წინა.", outcome="offered"))
+        self.assertEqual((self.shown(result), result["answer"]), (["p1"], "აი წინა."))
+        self.assertIn("r3 is not in stock", json.dumps(tool_results(script.requests[1])))
+
+    def test_a_model_that_insists_still_shows_no_out_of_stock_row(self):
+        result, script = self.turn(self.pads(), self.pads(), self.pads())
+        self.assertEqual((len(script.requests), self.shown(result)), (3, ["p1"]))
+        # The part that lost its only row is not dropped in silence.
+        self.assertIn("უკანა ხუნდები: შევამოწმებ და დაგიბრუნდებით.", result["answer"])
+        self.assertEqual(result["staff"]["missing"], ["უკანა ხუნდები"])
+        self.assertEqual([item["product"] for item in result["diagnostics"]["offered"]], ["p1"])
+        self.assertEqual(result["memory"]["shown"], ["p1"])
+
+    def test_nothing_in_stock_reads_as_sold_out(self):
+        sold = done(products=[product("r3", evidence="ხუნდი უკ")], reply="აი უკანა.",
+                    outcome="offered")
+        for steps in ((sold, sold, sold),
+                      (done(products=[product("r3", evidence="ხუნდი უკ")], outcome="sold_out"),)):
+            result, script = self.turn(*steps)
+            self.assertEqual(len(script.requests), len(steps))
+            self.assertEqual((result["outcome"], result["answer"], result["cards"]),
+                             ("sold_out", "შევამოწმებ და დაგიბრუნდებით.", []))
+            alerts = turn_alerts({**result, "engine_status": "OK"}, "ხუნდები")
+            self.assertEqual([(alert.kind, alert.reason) for alert in alerts.drafts],
+                             [("part_not_found", "sold_out")])
+
+    def test_old_figures_still_hide_only_the_rows_they_count_as_none(self):
+        # Past hide_after_hours no card states availability; a zero is still not stock.
+        old = [{**item, "last_observed_at": NOW - timedelta(hours=40)} for item in ROWS]
+        result, _ = self.turn(self.pads(), done(products=[product("r1")], outcome="offered"),
+                              rows=old)
+        self.assertEqual(self.shown(result), ["p1"])
+        self.assertEqual(result["cards"][0]["availability_status"], stock.UNKNOWN)
+
+    def test_less_than_a_whole_pack_is_not_offered(self):
+        # Three litres of a four litre can (r5).
+        oil = done(products=[product("r5", confidence="spec", evidence="5W-30")],
+                   reply="აი ზეთი.", outcome="offered")
+        result, _ = self.turn(oil, oil, oil, dialogue={**self.MESSENGER,
+                                                       "memory": {"handles": {"r5": "p5"}}})
+        self.assertEqual((result["outcome"], result["cards"]), ("sold_out", []))
+
+    def test_the_dregs_of_a_drum_whose_size_is_not_read_are_not_offered(self):
+        rows = [{**item, "product_name": "ძრავის ზეთი 5W-30 209", "stock_store": "0.5"}
+                if item["source_product_id"] == "p5" else item for item in ROWS]
+        oil = done(products=[product("r5", confidence="spec", evidence="5W-30")],
+                   reply="აი ზეთი.", outcome="offered")
+        result, _ = self.turn(oil, oil, oil, rows=rows,
+                              dialogue={**self.MESSENGER, "memory": {"handles": {"r5": "p5"}}})
+        self.assertEqual((result["outcome"], result["cards"]), ("sold_out", []))
+
+    def test_staff_still_see_what_is_out_of_stock(self):
+        result, script = self.turn(self.pads(), dialogue={"memory": KNOWN})
+        self.assertEqual((len(script.requests), self.shown(result)), (1, ["p1", "p3"]))
 
 
 class ServerOilFactsTests(unittest.TestCase):

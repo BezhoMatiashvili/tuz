@@ -1715,6 +1715,9 @@ class Toolbox:
                      "outcome nothing_found with the oil named in staff.missing "
                      "(\"ძრავის ზეთი\"); the backend writes what the customer reads.")
         note += " Never say that the shop or its staff will check or confirm anything."
+        if oils and self.audience == "public":
+            note += (" store and warehouse count litres: a row is in stock only when one of "
+                     "them is at least its pack_litres. Offer no other row.")
         data = {"status": "answered", "needs": needs, "note": note}
         if oils:
             data["rows"] = OilList([row for row, _ in oils], [[states] for _, states in oils])

@@ -58,6 +58,7 @@ from automotive.assistant_tools import (
     LANGUAGES,
     OUTCOMES,
     REASONED,
+    SELLABLE,
     STAFF_INTENTS,
     WORD,
     Toolbox,
@@ -1518,6 +1519,16 @@ class AssistantTurn:
         products, removed = self._products_of(named, car_label, bad)
         held = [item for item in products if item["held"]]
         products = [item for item in products if not item["held"]]
+        # The owner's rule: a customer is never offered what is out of stock. The reply goes
+        # back to the model so that its words match its cards; _respond drops what is left.
+        # The other outcomes are answered in the backend's own words, without cards.
+        if self.audience == "public" and raw.get("outcome") in ("offered", "asked", "chat"):
+            gone = [item["handle"] for item in products if not self._in_stock(item)]
+            if gone:
+                bad(f"{', '.join(gone)} {'is' if len(gone) == 1 else 'are'} not in stock.",
+                    "Take every such row out and write the reply for the rows that remain. A "
+                    "part with no row in stock goes into staff.missing; with nothing left to "
+                    "offer the outcome is sold_out, with no products.")
         if held and not question:
             open_facts = "; ".join(dict.fromkeys(item["held"] for item in held))
             bad(f"Rows are marked depends ({open_facts}), but the reply asks nothing.",
@@ -1776,12 +1787,30 @@ class AssistantTurn:
 
     # -- the response --------------------------------------------------------------------------
 
+    def _counts(self, row: Any, current: Any) -> Any:
+        """The quantities a card states: the re-read ones (the snapshot's when the database
+        could not be read), in whole packs for an oil sold by the pack."""
+        counts = current.get("stock") if isinstance(current, dict) else {
+            "store": row.store, "tuz11": row.warehouse}
+        litres = oil_pack(row.name)
+        return pack_counts(counts, litres) if litres else counts
+
+    def _in_stock(self, item: dict) -> bool:
+        """Whether the shop or its warehouse holds the row, by the figures last read, however
+        old they are: an old zero is still no stock, and old figures must not empty every
+        reply."""
+        row = item["row"]
+        counts = self._counts(row, self._current(item["product"]))
+        if is_oil(row.name) and not oil_pack(row.name):
+            counts = pack_counts(counts, 1)  # a drum's dregs, less than one unit, are none
+        return stock.classify(counts, self.rules.min_store, self.rules.min_tuz11) in SELLABLE
+
     def _card(self, item: dict, language: str) -> dict:
         row, current = item["row"], self._current(item["product"])
         rules = self.rules
         if isinstance(current, dict):
             product = {key: current.get(key) for key in PRODUCT_KEYS if key in current}
-            counts, observed = current.get("stock"), current.get("last_observed_at")
+            observed = current.get("last_observed_at")
             status = current.get("status") or "PROVISIONAL"
         else:
             # The database could not be read: the snapshot's own quantities are shown.
@@ -1793,15 +1822,13 @@ class AssistantTurn:
                        "brand": row.brand}
             # Its age is the snapshot's: a database that cannot be read must not make week-old
             # quantities look current (the 13 h warning and the 25 h "ask the shop" apply).
-            counts, observed = {"store": row.store, "tuz11": row.warehouse}, \
-                self._snapshot_time()
+            observed = self._snapshot_time()
             status = "PROVISIONAL"
+        counts = self._counts(row, current)
         price = row.price if isinstance(row.price, int | float) and row.price > 0 else None
         litres = oil_pack(row.name)
         if is_oil(row.name):
             price = pack_price(price, litres) if litres else None
-            if litres:
-                counts = pack_counts(counts, litres)
         product.update(price=price, currency="GEL" if price is not None else None,
                        stock=counts, status=status, matched_codes=[])
         state = stock.classify(counts, rules.min_store, rules.min_tuz11)
@@ -1869,6 +1896,20 @@ class AssistantTurn:
 
     def _respond(self, decision: dict, status: str | None = None) -> dict:
         language = decision["language"]
+        gone: list[dict] = []
+        if self.audience == "public":
+            kept: list[dict] = []
+            for item in decision["products"]:
+                (kept if self._in_stock(item) else gone).append(item)
+            decision = {**decision, "products": kept}
+            # A part that lost its only rows is not dropped in silence: it is named to be
+            # checked, unless the model named what is missing itself.
+            lost = list(dict.fromkeys(
+                item["group"] for item in gone if item["group"]
+                and item["group"] not in {other["group"] for other in kept}))
+            staff = decision.get("staff") or NO_STAFF
+            if lost and not staff["missing"]:
+                decision["staff"] = {**staff, "missing": lost[:STAFF_MISSING_LIMIT]}
         cards = [self._card(item, language) for item in decision["products"]]
         # Groups in the model's order; inside a group what is in the shop comes first.
         order: dict[str, int] = {}
@@ -1899,6 +1940,8 @@ class AssistantTurn:
         labels = [option["label"] for option in (asked["options"] if asked else suggestions)]
         labels = labels[:MAX_OPTIONS]
         outcome = decision["outcome"]
+        if gone and not cards and not asked and outcome != "handoff":
+            outcome = "sold_out"  # The part exists; the shop has none of it.
         if outcome == "offered" and not cards:
             outcome = "asked" if asked else "nothing_found"
         elif outcome == "asked" and not asked:

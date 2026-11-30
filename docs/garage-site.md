@@ -140,8 +140,8 @@ nothing, in words), migrations `0015_live_chats`, `0016_live_waiting_dismiss` an
   car, what the part words, the car words and the make matched alone when nothing had all of
   them, words that are on no row at all, similar catalogue spellings, how the rows that matched
   name their cars), part numbers that are on no row, what the outside catalogues and the oil
-  selectors answered or that they did not answer in time; the rows it showed as out of stock
-  with their counts; the rows a shop rule took out and why; the limits that made it answer with
+  selectors answered or that they did not answer in time; the rows a shop rule took out and
+  why; the limits that made it answer with
   what it had (the turn's time, the search budget, its last step, an answer that failed the
   checks) and stock figures too old to trust; the parts the reply itself says it could not
   offer; and the line the model wrote for the staff. When searches returned rows for the car

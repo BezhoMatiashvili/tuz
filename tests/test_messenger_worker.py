@@ -85,6 +85,7 @@ from automotive.meta_store import (
 )
 from tests.test_assistant import (
     REAR,
+    ROWS,
     Script,
     Search,
     context_of,
@@ -2152,9 +2153,12 @@ class RealEngineTests(WorkerCase):
             return done(reply="უკანა ხუნდები ქვემოთაა.", outcome="offered",
                         car_label=sent["car_label"], products=[product(rear[0])])
 
+        # The rear pads tapped for are in the shop: a customer is offered nothing else.
+        rows = [{**item, "stock_store": "1"} if item["source_product_id"] == "p3" else item
+                for item in ROWS]
         chat = service(Script(says(use("search_catalog",
                                        search(["TOYOTA"], ["CAMRY"], ["ხუნდი"]))),
-                              first, second))
+                              first, second), rows=rows)
         engine = MessengerEngine(MessengerConversations(chat, Search()), chat.catalog_store,
                                  poll_seconds=0.005)
         self.addCleanup(engine.close)

@@ -50,6 +50,7 @@ from tests.test_assistant import (
     KNOWN,
     REAR,
     REQUEST,
+    ROWS,
     VIN,
     Script,
     Search,
@@ -232,8 +233,8 @@ class StateTests(unittest.TestCase):
 class EngineTurnTests(unittest.TestCase):
     """Turns of the real assistant engine (ChatService) with the scripted model."""
 
-    def engine(self, script: Script, **options) -> MessengerEngine:
-        chat = service(script)
+    def engine(self, script: Script, rows=ROWS, **options) -> MessengerEngine:
+        chat = service(script, rows=rows)
         engine = MessengerEngine(MessengerConversations(chat, Search(), **options),
                                  chat.catalog_store, poll_seconds=0.005)
         self.addCleanup(engine.close)
@@ -242,6 +243,9 @@ class EngineTurnTests(unittest.TestCase):
     def test_a_question_and_its_tapped_answer_survive_a_restart(self):
         asked = {"text": "წინა თუ უკანა?", "options": [option("წინა", "front pads: r1, r2"),
                                                        option("უკანა", "rear pads: r3")]}
+        # The rear pads tapped for are in the shop: a customer is offered nothing else.
+        rows = [{**item, "stock_store": "1"} if item["source_product_id"] == "p3" else item
+                for item in ROWS]
 
         def first(request):
             found = handles(request)
@@ -251,7 +255,8 @@ class EngineTurnTests(unittest.TestCase):
 
         one = self.engine(Script(says(use("search_catalog",
                                           search(["TOYOTA"], ["CAMRY"], ["ხუნდი"]))),
-                                 first)).respond(None, "Camry 2015 ხუნდები", language="auto")
+                                 first), rows).respond(None, "Camry 2015 ხუნდები",
+                                                       language="auto")
         self.assertEqual((one.status, one.engine_status, one.error_code, one.language),
                          ("ok", "CLARIFICATION", "", "ka"))
         self.assertEqual([entry["label"] for entry in one.public["question"]["options"]],
@@ -273,7 +278,7 @@ class EngineTurnTests(unittest.TestCase):
                         car_label=sent["car_label"], products=[product(rear[0])])
 
         # Another process: a new store, chat service and engine, the state read back.
-        two = self.engine(Script(second)).respond(saved, "უკანა", choice=2)
+        two = self.engine(Script(second), rows).respond(saved, "უკანა", choice=2)
         self.assertEqual((two.status, two.engine_status), ("ok", "OK"), two.public.get("answer"))
         self.assertEqual([card["name"] for card in two.public["cards"]], [REAR])
         self.assertIsNone(two.state["pending"])

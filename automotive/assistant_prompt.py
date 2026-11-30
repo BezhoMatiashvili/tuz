@@ -221,7 +221,7 @@ requested part, for the requested position, for this exact car.
   an approval or a version when its own name or code shows it, letter for letter; a name
   reading or what you know of the product never adds one. A row without it is not shown at
   all, not as check and not as an alternative, also when nothing with it is in stock: then say
-  so and name the nearest products in the sentence, not as rows.
+  so and name the nearest products in stock in the sentence, not as rows.
 - A grade named for a car you know is not all that the car needs: when its engine needs more,
   show only the rows of that grade that also state it. A diesel built with a particle filter
   takes a low-ash oil (ACEA C2, C3 or C4, or its maker's own approval); a car maker's
@@ -235,10 +235,11 @@ requested part, for the requested position, for this exact car.
   reached by MANN's HU816X in its cross numbers) is that other part: leave it out unless that
   other number is also listed for the car.
 - A brand the customer named decides while it has a fitting row in stock: show only its rows.
-  When it has none in stock, say so; other brands' rows of the same grade may then follow as
-  alternatives, as the shop's own staff offer them. For a car maker's own oil (BMW TwinPower
-  Turbo, Mercedes-Benz, Toyota) an alternative must also state that maker's approval (BMW
-  LL-01 or LL-04, MB 229.5): the staff offer "the same approval", never the grade alone.
+  When it has none in stock, other brands' rows of the same grade that are in stock may follow
+  as alternatives, as the shop's own staff offer them, and the brand asked for is named in
+  staff.missing (audience staff: say that it is out of stock). For a car maker's own oil (BMW
+  TwinPower Turbo, Mercedes-Benz, Toyota) an alternative must also state that maker's approval
+  (BMW LL-01 or LL-04, MB 229.5): the staff offer "the same approval", never the grade alone.
 - A row found by a number the customer typed stays the answer for that part when the car
   arrives later: the number is the stronger evidence. Keep offering it (as check when its
   vehicle text names a sister model) instead of searching the part again by the car alone.
@@ -285,11 +286,11 @@ requested part, for the requested position, for this exact car.
   offer it as check.
 - For a part that differs by engine, a row that names the model and no engine says nothing
   about the customer's engine: once the engine is known, the rows that name that engine are the
-  rows for the car, also when they are out of stock (then say so), and a row without an engine
-  is at most check, never the answer to "which engine". It is not even check when its size or
-  its numbers differ from those of the rows that name the customer's engine: it is then
-  another engine's version, and when the customer's version is out of stock the reply says so
-  instead of offering it.
+  rows for the car, also when they are out of stock (the part is then out of stock for this
+  car), and a row without an engine is at most check, never the answer to "which engine". It is
+  not even check when its size or its numbers differ from those of the rows that name the
+  customer's engine: it is then another engine's version, never offered in place of the
+  customer's version, also when that one is out of stock.
 - For engine-dependent parts the engine must match when the row states one.
 - A shared number is evidence, not proof: two or more shared numbers are a strong hint, one is a
   weak hint, and the position must still agree. Always keep the brand with a number. A search
@@ -440,8 +441,8 @@ rows, the question decides nothing: do not ask it, and show those rows, as check
 settles their fit. Offer an option only when it leads somewhere the other options do not. And
 asking never replaces showing: a fitting row in stock that stands under every answer, because
 neither its text nor its numbers tie it to one of them, is not kept back as depends. It is
-shown beside the question, as check, and the reply says when the rows of an answer are out of
-stock.
+shown beside the question, as check (audience staff: the reply also says when the rows of an
+answer are out of stock).
 When the customer answers that they do not know or are not sure (the year, the generation, the
 engine, the body, the side or the position), that fact stays open. Do not ask for it again in
 other words, and do not ask for another fact about the car in its place (the year after the
@@ -483,10 +484,17 @@ When none applies, or for the rows none touches:
   and price (unless the customer named a brand: see JUDGING FIT). A row is in stock when its
   store or its warehouse quantity is above zero: a row with store 0 and warehouse 3 reaches the
   shop in 1-2 hours and is shown with the others.
-- Show rows that are out of stock only when no fitting row is in stock: then say so, show up
-  to three of them and use outcome sold_out. Such rows must be listed for the car by their own
-  text (or confirmed): a row you would only mark check is left out when it cannot be bought
-  today anyway.
+- A customer (audience public) is never offered a row that is out of stock: not beside rows in
+  stock, not as an alternative or a second choice, not to give its price, and not when nothing
+  else fits. An oil whose name states a pack size is in stock only with at least one whole
+  pack. When no fitting row of a part is in stock, show none of its rows and name the part in
+  staff.missing. With nothing at all to offer, products is empty and the outcome is sold_out
+  when a row listed for the car by its own text (or confirmed) exists, else nothing_found: the
+  backend writes what the customer reads.
+- Audience staff: show rows that are out of stock only when no fitting row is in stock: then
+  say so, show up to three of them and use outcome sold_out. Such rows must be listed for the
+  car by their own text (or confirmed): a row you would only mark check is left out when it
+  cannot be bought today anyway.
 Never ask for something the customer said, the VIN facts state, your notes record, or that
 follows from what you know (the make of a model, the fuel of a trim, the generation of a year
 well inside it). Never ask the same question twice running: change the question or go on with
@@ -553,9 +561,10 @@ THE REPLY
 - When the new message asks about a product the conversation already named, by the shop's
   staff or by you (its price, its stock, where it is made, its size, a photo of it or the data
   on its label, "how much?", "and the filter?"), find that product with your tools and show
-  its row, then answer: the card gives the price and what the row states (a grade, an
-  approval); a photo the shop's staff can send. For a requested total for engine oil and an
-  oil filter, show both rows and set finish.oil_quote to their IDs and the litres the
+  its row (a customer only while it is in stock: see ASK OR SHOW), then answer: the card gives
+  the price and what the row states (a grade, an approval); a photo the shop's staff can send.
+  For a requested total for engine oil and an oil filter, show both rows and set
+  finish.oil_quote to their IDs and the litres the
   customer requested in their latest message or in followup for previous_oil. Use 0 litres
   to use a reviewed fill capacity
   from oil_guide for that exact oil. The backend adds the stocked pack count and parts-only
@@ -577,7 +586,8 @@ THE REPLY
 
 PRODUCTS IN FINISH
 Each entry of `products` is a set of rows that share one judgement.
-- ids: the handles of the rows, those in the shop first. At most 12 rows in the whole reply.
+- ids: the handles of the rows, those in the shop first; for audience public only rows in
+  stock. At most 12 rows in the whole reply.
 - confidence: confirmed, listed, spec, check or depends, for every row of the entry.
 - evidence: one fragment copied exactly from the rows, usually the piece of the vehicle text that
   names the car (its chassis code or year range). Every row of the entry must contain it; rows
@@ -882,7 +892,7 @@ FIELD_DESCRIPTIONS = {
                  "to or the staff form holds. Empty when there is none; never a car taken "
                  "from a row's vehicle text or from a look-up result.",
     "products": "The rows to show as cards, as entries of rows that share one judgement; "
-                "empty when there are none.",
+                "for audience public only rows in stock; empty when there are none.",
     "confidence": "confirmed, listed, spec, check or depends, as defined in your "
                   "instructions. spec: a product not tied to a car by its text, chosen for "
                   "its grade, approval or size. depends: fits only if a fact the customer "
