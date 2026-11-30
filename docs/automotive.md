@@ -418,7 +418,11 @@ references remain unknown in this MVP, even when other oil evidence exists.
 The assistant's `oil_guide` uses reviewed oil matches for an exact configuration and the
 hand-entered VIN references first. Otherwise it asks `oil_model.py`: Gemini through
 OpenRouter, GPT's small model only when Gemini fails, with car facts only (never the VIN). It
-keeps the first grade named. The model gets every engine oil of it in the catalogue with what
+keeps the first grade named. The lookup needs an engine code, or a size and a fuel. When the
+customer described the engine without both ("3.0 twin turbo", a badge, a car sold with one
+engine), the chat model proposes them and Gemini, asked on its own with the car and the
+customer's own words about the engine, lists every engine that fits: the proposal is used only
+when that list is that one engine, otherwise the customer is asked which engine. The model gets every engine oil of it in the catalogue with what
 the shop holds about each one's approvals (cross numbers and package research that still matches
 the product) and picks the oils that show what the engine needs; no pattern reader filters them
 first. The code names that need (the first maker approval or ACEA C class, else the oldest listed

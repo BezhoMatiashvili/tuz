@@ -9,7 +9,15 @@ import unittest
 
 import httpx
 
-from automotive.oil_model import MODELS, QUESTION, SYSTEM, OilModel, car_facts
+from automotive.oil_model import (
+    ENGINES_QUESTION,
+    ENGINES_SYSTEM,
+    MODELS,
+    QUESTION,
+    SYSTEM,
+    OilModel,
+    car_facts,
+)
 from automotive.ttl_cache import SQLiteTTLCache
 
 VIN = "1HGCM82633A004352"
@@ -77,6 +85,80 @@ class CarFactsTests(unittest.TestCase):
         facts = car_facts({"make": "Toyota", "engine_code": "2AR-FE", "fuel": "petrol"})
         self.assertEqual(facts, {"make": "Toyota", "engine_model": "2AR-FE",
                                  "fuel": "Gasoline"})
+
+
+def listed(*engines) -> httpx.Response:
+    content = json.dumps({"engines": [{"name": f"{size} {fuel}", "litres": size, "fuel": fuel}
+                                      for size, fuel in engines]})
+    return httpx.Response(200, json={"choices": [{"message": {"content": content}}],
+                                     "usage": {"cost": 0.001}})
+
+
+class EngineListTests(unittest.TestCase):
+    E_CLASS = {"make": "Mercedes-Benz", "model": "E-Class", "model_year": 2015,
+               "displacement_l": 3.0}
+    WORDS = "c207 3.0 twinturbo"
+
+    def setUp(self) -> None:
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def test_the_request_carries_the_facts_and_the_customers_words(self) -> None:
+        server = Server(gemini=listed((3.0, "petrol")))
+        answer = oil(server).engines({**self.E_CLASS, "vin": VIN}, f"{self.WORDS} {VIN}", wait=5)
+        self.assertEqual(answer, {"status": "answered", "engines": [
+            {"displacement_l": 3.0, "fuel": "petrol", "name": "3.0 petrol"}]})
+        body = json.loads(server.requests[0].content)
+        self.assertEqual(body["messages"][0], {"role": "system", "content": ENGINES_SYSTEM})
+        sent = body["messages"][1]["content"]
+        self.assertTrue(sent.startswith(ENGINES_QUESTION + (
+            "make: Mercedes-Benz, model: E-Class, model_year: 2015, displacement_l: 3.0; "
+            "customer's words: c207 3.0 twinturbo")), sent)
+        self.assertNotIn(VIN, sent)
+        self.assertEqual(body["reasoning"], {"effort": "low"})
+        self.assertEqual(server.models, [GEMINI])
+
+    def test_one_engine_is_one_size_and_fuel_and_an_electric_car_takes_no_oil(self) -> None:
+        server = Server(gemini=listed((2.0, "diesel"), (1.995, "diesel"), (0, "electric")))
+        answer = oil(server).engines(self.E_CLASS, "", wait=5)
+        self.assertEqual([(item["displacement_l"], item["fuel"]) for item in answer["engines"]],
+                         [(2.0, "diesel")])
+        self.assertNotIn("customer's words", server.requests[0].content.decode())
+
+    def test_an_answer_that_cannot_be_read_whole_is_failed_without_a_second_model(self) -> None:
+        for failure in (httpx.Response(500), httpx.ReadTimeout("slow"), listed(),
+                        listed((3.0, "petrol"), (0, "diesel")),
+                        listed((3.0, "petrol"), (3.0, "gas"))):
+            with self.subTest(failure=failure):
+                server = Server(gemini=failure, gpt=listed((3.0, "petrol")))
+                self.assertEqual(oil(server).engines(self.E_CLASS, "", wait=5),
+                                 {"status": "failed"})
+                self.assertEqual(server.models, [GEMINI, GEMINI])
+
+    def test_a_slow_or_failed_answer_is_asked_for_once_more(self) -> None:
+        answers = [httpx.ReadTimeout("slow"), listed((3.0, "petrol"))]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        model = OilModel("test-key", transport=httpx.MockTransport(handler))
+        self.assertEqual(model.engines(self.E_CLASS, "", wait=5)["status"], "answered")
+        self.assertEqual(answers, [])
+
+    def test_the_same_question_is_answered_once_and_the_oil_request_is_unchanged(self) -> None:
+        server = Server(gemini=listed((3.0, "petrol")))
+        model = oil(server, Cache())
+        first = model.engines(self.E_CLASS, self.WORDS, wait=5)
+        self.assertEqual(model.engines(self.E_CLASS, self.WORDS.upper(), wait=5), first)
+        self.assertEqual(len(server.requests), 1)
+        model.engines(self.E_CLASS, "c207", wait=5)
+        self.assertEqual(len(server.requests), 2)
+        server = Server(gemini=reply())
+        oil(server).ask(TUCSON, wait=5)
+        self.assertNotIn("reasoning", json.loads(server.requests[0].content))
 
 
 class OilModelTests(unittest.TestCase):

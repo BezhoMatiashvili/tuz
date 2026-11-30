@@ -340,7 +340,12 @@ ASK OR SHOW
 Engine oil for a car (the customer asks which oil suits it, or asks for oil for their car
 without naming a grade or a product): call oil_guide in the same step as your catalogue search
 (a decoded VIN: call it before asking anything), with the model named as the customer or the VIN
-names it, and engine_litres and fuel only as the customer, the VIN or the form states them.
+names it, and engine_litres and fuel as the customer, the VIN or the form states them. When
+they did not state both, but what they did say and what you know of the car allow one engine
+alone (a size with twin turbo, a badge such as 320d, a model sold with one engine), fill both
+with that engine's and copy their words about it into engine_words: a second look confirms it
+before it is used. When more than one engine fits, leave what they did not say empty: never
+take the commonest one.
 State no viscosity grade, approval or fill quantity of your own: only what oil_guide returns.
 When oil_guide names a grade, its rows are the shop's oils of it and need no search; any other
 oil search carries no make and no car words, since a make term hides every oil that is not of
@@ -366,9 +371,11 @@ decide what is asked.
   When needs.grades is given, the engine is settled for
   this reply: ask nothing about it. A diesel with a particle filter takes only oils that show
   an ACEA C class or a maker approval.
-- When oil_guide says the engine is not known, ask which engine, with one short option for
-  each likely engine as size and fuel ("2.0 ბენზინი", "2.0 დიზელი") and one for not sure, then
-  call oil_guide again with the answer. When the customer's next message neither says the
+- When oil_guide says the engine is not known and one engine alone fits what the customer
+  said, call it again with that engine as above. Otherwise ask which engine, with one short
+  option for each likely engine as size and fuel ("2.0 ბენზინი", "2.0 დიზელი"), the ones the
+  note lists when it lists them, and one for not sure, then call oil_guide again with the
+  answer. When the customer's next message neither says the
   engine nor that they do not know it (the wish again, a word about price or quality, a
   greeting), ask once more in other words, with the same options: that is no reason to hand
   over. When it is still not given after that second time, hand over: never ask a third time.
@@ -635,8 +642,9 @@ EXAMPLES OF THE JUDGEMENT EXPECTED (real conversations and rows from this shop)
    2017 and 2001-2006 rows are left out. Two steps.
 2. "მერსედესზე ე400 კუპეზე 2015 წლიანზე 3.0 ძრავით 2 ტურბინით მინდა ზეთის შეცვლა": everything is
    stated; do not ask for fuel. Work out the chassis codes and the engine family yourself, search
-   the oil filter by them, search engine oil, call oil_guide in the same step, and offer filter
-   and oil together. An oil-filter row that names the engine code is the filter; a row that only
+   the oil filter by them, search engine oil, call oil_guide in the same step (engine_litres 3.0,
+   fuel petrol, engine_words "ე400 კუპეზე 3.0 ძრავით 2 ტურბინით"), and offer filter and oil
+   together. An oil-filter row that names the engine code is the filter; a row that only
    lists trims of several model lines (`E400 G400 ML400 S400`) is an older engine: leave it out.
 3. "ჰაერის ფილტრი [VIN]": the VIN facts are the car. Never ask for make, model or year after it.
 4. "5W-30 ძრავის ზეთი მჭირდება": the customer named the product. Show 5W-30 oils in stock. Offer,
@@ -718,8 +726,10 @@ CAR_FIELDS = {
     "engine_code": "The engine code or family (M276, 2AR-FE) the customer, the VIN or the "
                    "form states, or empty.",
     "engine_litres": "Engine displacement in litres (3.0) as the customer, the VIN or the "
-                     "form states it; 0 when none does.",
-    "fuel": "The fuel the customer, the VIN or the form states, or unknown.",
+                     "form states it; for oil_guide also that of the one engine that fits what "
+                     "they said (engine_words); 0 otherwise.",
+    "fuel": "The fuel the customer, the VIN or the form states; for oil_guide also that of the "
+            "one engine that fits what they said; otherwise unknown.",
     "body": "The body (coupe, sedan, estate, convertible, hatchback), or empty.",
 }
 
@@ -777,9 +787,11 @@ TOOL_DESCRIPTIONS = {
     "oil_guide": (
         "Check reviewed oil approvals first, then an oil lookup for the viscosity grade this "
         "car's engine takes and its approximate fill quantity. Give make, model and year, or "
-        "use_vin; engine_litres and fuel only as the customer, the VIN or the form states "
-        "them, never from your own knowledge: without them (or an engine code) it answers "
-        "that the engine is not known. Use a full engine code only when established. When "
+        "use_vin; engine_litres and fuel as the customer, the VIN or the form states them, "
+        "or those of the one engine that fits what they said, with their words in "
+        "engine_words (a second look confirms it). When more than one engine fits, leave "
+        "what they did not say empty: without both (or an engine code) it answers that the "
+        "engine is not known. Use a full engine code only when established. When "
         "the tool returns verified oil rows, use those exact rows. When it names a grade, "
         "rows holds every engine oil of it, with states, what the shop holds about each "
         "one's approvals: read them and offer only those that show what the engine needs. A "
@@ -819,6 +831,10 @@ TOOL_DESCRIPTIONS = {
 }
 
 FIELD_DESCRIPTIONS = {
+    "engine_words": "The customer's own words that narrow down the engine or version, copied "
+                    "exactly as they wrote them, never translated or respelled: size, badge, "
+                    "chassis code, turbo, cylinders, power (c207 3.0 twinturbo). Empty when "
+                    "they said nothing about it.",
     "make_terms": "Every spelling of the make that the guide shows. Empty to search every "
                   "make.",
     "vehicle_terms": "Model words, chassis or generation codes, engine codes: every "

@@ -127,10 +127,15 @@ class Search:
 
 
 class Oil:
-    """The oil lookup: one answer for every car, and the car facts it was asked about."""
+    """The oil lookup: one answer for every car, and the car facts it was asked about.
+    ``engines`` are the (size, fuel) pairs it lists when asked which engines fit."""
 
-    def __init__(self, grade="5W-30", status="answered", capacity=4.4, standards=("API SN",)):
+    def __init__(self, grade="5W-30", status="answered", capacity=4.4, standards=("API SN",),
+                 engines=((2.5, "petrol"), (2.5, "hybrid"))):
         self.calls: list[dict] = []
+        self.engine_calls: list[tuple[dict, str]] = []
+        self.listed = [{"displacement_l": size, "fuel": fuel, "name": f"{size} {fuel}"}
+                       for size, fuel in engines]
         self.answer = {"status": status} if status != "answered" else {
             "status": status, "grade": grade, "standards": list(standards),
             "capacity_l": capacity}
@@ -138,6 +143,12 @@ class Oil:
     def ask(self, car, wait):
         self.calls.append(dict(car))
         return dict(self.answer)
+
+    def engines(self, car, words, wait):
+        self.engine_calls.append((dict(car), words))
+        if not self.listed:
+            return {"status": "failed"}
+        return {"status": "answered", "engines": [dict(item) for item in self.listed]}
 
 
 class Script:
@@ -3385,6 +3396,100 @@ class OilGuideRowsTests(unittest.TestCase):
         self.assertEqual(content["status"], "engine_ambiguous")
         self.assertNotIn("oil_engine", after["followup"])
         self.assertEqual(len(oil.calls), 1)
+
+
+class EngineCheckTests(unittest.TestCase):
+    """What the customer said fits one engine without naming its size and fuel: the model
+    proposes it, and a second model asked on its own must list that engine and no other."""
+
+    BURST = "2015\nwlian\nc207 ze\n3.0 twinturbo\nzetiminda"
+    E_CLASS = {"make": "Mercedes-Benz", "model": "E-Class", "year": 2015}
+    PROPOSED = {"engine_litres": 3.0, "fuel": "petrol"}
+
+    def guide(self, message, oil, **named):
+        script = Script(says(use("oil_guide", car(**{**self.E_CLASS, **named}))), done())
+        run(service(script, oil=oil), message)
+        return tool_results(script.requests[1])[0][0]
+
+    def test_the_one_engine_both_models_name_is_looked_up_without_a_question(self):
+        oil = Oil(engines=((3.0, "petrol"),))
+        content = self.guide(self.BURST, oil, **self.PROPOSED, trim="E400",
+                             engine_words="c207 3.0 twin turbo")
+        self.assertEqual(content["status"], "answered", content)
+        # The second model sees the customer's words and no proposal: no fuel, no badge.
+        self.assertEqual(oil.engine_calls, [(
+            {"make": "Mercedes-Benz", "model": "E-Class", "model_year": 2015,
+             "displacement_l": 3.0}, "c207 3.0 twin turbo")])
+        self.assertEqual((oil.calls[0]["displacement_l"], oil.calls[0]["fuel"]),
+                         (3.0, "petrol"))
+
+    def test_a_badge_alone_or_a_car_sold_with_one_engine_is_enough(self):
+        oil = Oil(engines=((3.0, "petrol"),))
+        content = self.guide("ე400 2015 ზეთი", oil, **self.PROPOSED, engine_words="ე400")
+        self.assertEqual((content["status"], oil.engine_calls[0][1]), ("answered", "ე400"))
+        oil = Oil(engines=((1.8, "hybrid"),))
+        content = self.guide("Prius 2015 ზეთი", oil, make="Toyota", model="Prius",
+                             engine_litres=1.8, fuel="hybrid")
+        self.assertEqual((content["status"], oil.engine_calls[0][1]), ("answered", ""))
+        self.assertEqual(oil.calls[0]["fuel"], "hybrid")
+
+    def test_the_engine_is_asked_unless_both_models_name_the_same_single_one(self):
+        for listed in (((3.0, "petrol"), (3.0, "diesel")), ((3.0, "diesel"),),
+                       ((3.5, "petrol"),), ()):
+            with self.subTest(listed=listed):
+                oil = Oil(engines=listed)
+                content = self.guide(self.BURST, oil, **self.PROPOSED)
+                self.assertEqual((content["status"], oil.calls, len(oil.engine_calls)),
+                                 ("engine_ambiguous", [], 1))
+                self.assertIn("Ask once which engine", content["note"])
+                # Several engines become the answers offered; one that disagrees is not named.
+                self.assertEqual("3.0 diesel" in content["note"], len(listed) > 1)
+                self.assertNotIn("engine_words", content["note"])
+
+    def test_without_a_proposal_nothing_is_checked_and_the_model_is_told_it_may(self):
+        oil = Oil(engines=((3.0, "petrol"),))
+        content = self.guide(self.BURST, oil, engine_litres=3.0, engine_words="twinturbo")
+        self.assertEqual((content["status"], oil.engine_calls), ("engine_ambiguous", []))
+        self.assertIn("engine_words", content["note"])
+
+    def test_words_the_customer_never_wrote_stay_here(self):
+        oil = Oil()
+        self.guide("C207 2015 ზეთი", oil, **self.PROPOSED, engine_words="3.0 biturbo C207")
+        self.assertEqual(oil.engine_calls[0][1], "C207")
+        self.assertNotIn("displacement_l", oil.engine_calls[0][0])
+        # A piece of a longer word or number is not a word: "20" of "2015", "d" of "minda".
+        oil = Oil()
+        self.guide("BMW F30 2015 zeti minda", oil, make="BMW", model="3 Series",
+                   engine_litres=2.0, fuel="diesel", engine_words="F30 2.0 d")
+        self.assertEqual(oil.engine_calls[0][1], "F30")
+
+    def test_spacing_inside_the_customers_words_does_not_matter(self):
+        for written, copied in (("3.0 twinturbo", "3.0 twin turbo"),
+                                ("3.0 twin-turbo", "3.0 twinturbo"),
+                                ("ე400\n2 ტურბინით", "ე400 2 ტურბინით")):
+            with self.subTest(written=written):
+                oil = Oil()
+                self.guide(f"{written} 2015 ზეთი", oil, **self.PROPOSED, engine_words=copied)
+                self.assertEqual(oil.engine_calls[0][1], copied)
+
+    def test_a_decoded_fuel_beats_the_proposal(self):
+        diesel = Vin({"make": "TOYOTA", "model": "Camry", "model_year": 2015,
+                      "fuel": "Diesel", "engine_code": None})
+        oil = Oil(engines=((2.2, "petrol"),))
+        script = Script(says(use("oil_guide", car(use_vin=True, engine_litres=2.2,
+                                                  fuel="petrol"))), done())
+        run(service(script, oil=oil, vin=diesel), f"{VIN} ზეთი", vin=VIN)
+        content = tool_results(script.requests[1])[0][0]
+        self.assertEqual((content["status"], oil.engine_calls, oil.calls),
+                         ("engine_ambiguous", [], []))
+
+    def test_an_engine_named_in_a_message_that_was_overtaken_counts(self):
+        oil = Oil()
+        script = Script(says(use("oil_guide", car(**self.E_CLASS, **self.PROPOSED))), done())
+        run(service(script, oil=oil), "ბენზინი, ზეთი მინდა",
+            history=[{"question": "C207 3.0", "answer": "", "shown": []}])
+        content = tool_results(script.requests[1])[0][0]
+        self.assertEqual((content["status"], oil.engine_calls), ("answered", []), content)
 
 
 class AnswerToEngineQuestionTests(unittest.TestCase):

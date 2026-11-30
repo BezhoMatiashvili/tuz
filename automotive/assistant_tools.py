@@ -71,6 +71,7 @@ CARRIED_ROWS = 24  # rows a car_numbers or research answer carries
 CROSS_PER_PART = 8  # cross numbers shown per crawled part
 
 SUPPLIER_SECONDS = 6.0  # how long supplier_parts waits for outside sources
+ENGINE_SECONDS = 18.0  # the wait for a described engine: both tries of oil_model, and a margin
 SHOP_OILS = 24  # the shop's oils of the named grades that oil_guide returns
 DRUM_LITRES = 20  # a pack this large is offered after every smaller one
 SETTLE_SECONDS = 0.6  # no outside source running for this long: nothing more is coming
@@ -161,6 +162,24 @@ class Output:
 def plain(value: Any) -> str:
     """Letters and digits only, upper case: how part numbers are compared."""
     return re.sub(r"[^0-9A-Za-z]", "", str(value or "")).upper()
+
+
+def written(words: str, text: str) -> str:
+    """Those of ``words`` that ``text`` writes: spacing and punctuation inside them aside, but
+    never a piece of a longer word or number ("20" is not written by "2015")."""
+    tokens = re.findall(r"[^\W_]+", text.casefold())
+    spans = {"".join(tokens[start:end]) for start in range(len(tokens))
+             for end in range(start + 1, min(start + 6, len(tokens)) + 1)}
+    asked, kept, start = words.split(), [], 0
+    while start < len(asked):
+        for end in range(len(asked), start, -1):
+            if re.sub(r"[\W_]+", "", "".join(asked[start:end])).casefold() in spans:
+                kept += asked[start:end]
+                start = end
+                break
+        else:
+            start += 1
+    return " ".join(kept)
 
 
 def row_numbers(row: Any) -> set[str]:
@@ -294,6 +313,8 @@ def tool_definitions(ttl: str = "") -> list[dict]:
             "part_group": _field("string", "part_group", enum=list(SUPPLIER_GROUPS)), **car}),
         "oil_guide": _schema({
             **copy.deepcopy(car),
+            "engine_words": {"type": "string", "description": prompt.FIELD_DESCRIPTIONS[
+                "engine_words"]},
             "market": {"type": "string", "description":
                        "Original vehicle sales market from reliable evidence or the user, "
                        "such as US. Leave empty when unknown."},
@@ -1624,7 +1645,10 @@ class Toolbox:
                             "Call it with use_vin false and make, model and year filled.")
         key = self._car_key(car)
         if not (car.get("engine_code") or (car.get("displacement_l") and car.get("fuel"))):
-            return self._engine_unknown(key)
+            described, listed = self._described_engine(car, configuration, args)
+            if not described:
+                return self._engine_unknown(key, listed)
+            car = described
         self.engine_split_car = ""
         self.oil_engine = {"car": key, **{name: car[name] for name
                                           in assistant_followup.ENGINE_FIELDS if car.get(name)}}
@@ -1721,9 +1745,34 @@ class Toolbox:
         words = _FUEL_WORDS.get(fuel)
         return bool(words and words.search(self.customer_vehicle_text))
 
-    def _engine_unknown(self, car_key: str) -> Output:
+    def _described_engine(self, car: dict, configuration: dict,
+                          args: dict) -> tuple[dict, list | None]:
+        """The engine the customer described without naming its size and fuel ("3.0 twin
+        turbo", "E400"): the model proposes them, and a second model, which does not see the
+        proposal, lists the engines that fit. The proposal stands only when that list is that
+        one engine. The car with it, else {}; and the list, None when none was asked for."""
+        check = getattr(self.extras.get("oil"), "engines", None)
+        proposed = {name: configuration[name] for name in ("displacement_l", "fuel")
+                    if configuration.get(name)}
+        candidate = {**proposed, **car}  # what the customer or the VIN gave stands
+        if (check is None or not (candidate.get("displacement_l") and candidate.get("fuel"))
+                or assistant_followup.conflicts(car, proposed, ("displacement_l", "fuel"))):
+            return {}, None
+        # A badge the model filled in is its own reading, not a fact for the second model.
+        facts = {name: value for name, value in car.items()
+                 if name != "trim" or value == self.decoded_vehicle.get("trim")}
+        words = written(_text(args.get("engine_words"), 80), self.customer_vehicle_text)
+        # Leave the oil lookup and the reply their time.
+        wait = max(0.5, min(ENGINE_SECONDS, self.deadline - self.clock() - 20.0))
+        listed = check(facts, words, wait).get("engines") or []
+        if len(listed) == 1 and not assistant_followup.conflicts(
+                listed[0], candidate, ("displacement_l", "fuel")):
+            return candidate, listed
+        return {}, listed
+
+    def _engine_unknown(self, car_key: str, listed: list | None = None) -> Output:
         """The oil depends on an engine nobody has named: ask, once more when the customer only
-        did not say it, then hand over."""
+        did not say it, then hand over. ``listed`` are the engines the second look found."""
         self.engine_split_car = car_key
         if car_key == self.engine_asked_car and self.audience == "public":
             note = ("You already asked which engine this car has, and it is still not known. If "
@@ -1737,6 +1786,15 @@ class Toolbox:
                     "engine, with one short option for each likely engine as size and fuel in "
                     "the customer's language, and one for not sure; then call oil_guide again "
                     "with engine_litres and fuel.")
+        if listed is None and getattr(self.extras.get("oil"), "engines", None):
+            note += (" But if what the customer said and what is known about this car allow one "
+                     "engine alone, do not ask: call oil_guide again now with that engine's "
+                     "engine_litres and fuel, and the customer's words about it copied into "
+                     "engine_words.")
+        elif listed and len(listed) > 1:
+            note += (" The engines that fit: " + "; ".join(
+                f"{engine['name']} ({engine['displacement_l']} {engine['fuel']})"
+                for engine in listed) + ". Take the options from these.")
         return Output({"status": "engine_ambiguous", "note": note})
 
     def _grade_oils(self, grade: str) -> list[tuple[Any, str]]:

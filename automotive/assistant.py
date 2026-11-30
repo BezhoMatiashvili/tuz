@@ -1193,6 +1193,8 @@ class AssistantTurn:
         self.toolbox.customer_message = self.own
         self.toolbox.customer_vehicle_text = "\n".join([
             self.own,
+            # A message a newer one overtook is the customer's own words too.
+            *(media_text.own_words(text) for text in self.unanswered),
             # A tap may send only a number: the tapped answer is the customer's own words.
             *(str((tapped or {}).get(key) or "") for key in ("label", "meaning")),
             *(media_text.own_words(_text(turn.get("user")))

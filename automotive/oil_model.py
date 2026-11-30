@@ -3,6 +3,10 @@
 Gemini answers; GPT's small model is asked only when Gemini fails or names no grade. A request
 carries an allow-list of car facts, never the VIN. Only the first grade, the one the maker
 recommends, is used: in testing the further grades a model listed were not all permitted.
+
+Gemini is also asked which engines fit what a customer said about the car (``engines``), so
+that an engine the chat model concluded from those words is only used when Gemini, asked on its
+own, finds that one alone. That request also carries the customer's own words about the engine.
 """
 
 from __future__ import annotations
@@ -44,6 +48,21 @@ SCHEMA = {
         "sources": {"type": "array", "items": {"type": "string"}},
     },
 }
+# The engine question, measured with the low reasoning effort it is sent with: single-engine
+# descriptions named one engine, and ambiguous ones never did.
+ENGINES_SYSTEM = (
+    "A car parts shop must know which engine a car has before it can name its oil. List every "
+    "engine that this model of this year was sold with, in any market (Europe, USA, Japan, the "
+    "Gulf), that agrees with every fact given and with the customer's own words about the car, "
+    "which may be in Georgian, Russian or English, also typed in Latin letters. Engines that "
+    "differ only in power count once. Never leave an engine out because it is rare, and add "
+    "none that contradicts a fact or a word."
+)
+ENGINES_QUESTION = "რომელი ძრავი შეიძლება ედგას ამ მანქანას? "
+ENGINES_NAMESPACE = "chooser.oil_engines"
+# No second model answers it, so Gemini is asked once more when it is slow or fails: seconds
+# for each of the two tries.
+ENGINES_TIMEOUTS = (8.0, 8.0)
 # The car facts a request may carry, in this order.
 FACTS = ("make", "model", "model_year", "trim", "engine_model", "displacement_l",
          "engine_cylinders", "fuel", "transmission", "drive", "body")
@@ -53,6 +72,14 @@ SAME_CAR = ("make", "model", "model_year", "engine_model", "displacement_l", "fu
 FUELS = {"petrol": "Gasoline", "diesel": "Diesel", "hybrid": "Gasoline, Electric (hybrid)",
          "electric": "Electric"}
 NAMESPACE = "chooser.oil_model"
+ENGINES_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["engines"],
+    "properties": {"engines": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["name", "litres", "fuel"],
+        "properties": {"name": {"type": "string"}, "litres": {"type": "number"},
+                       "fuel": {"type": "string", "enum": list(FUELS)}},
+    }}},
+}
 
 
 def car_facts(car: dict) -> dict[str, str]:
@@ -92,6 +119,23 @@ def _answer(content: str) -> dict | None:
     return {"grade": grade, "standards": standards, "capacity_l": capacity}
 
 
+def _engines(content: str) -> list[dict] | None:
+    """The engines of one reply, one for each size and fuel. None when there is none, or when
+    one cannot be read: a shorter list would pass for a settled answer."""
+    found: dict = {}
+    for engine in json.loads(re.search(r"\{.*\}", content, re.DOTALL).group())["engines"]:
+        fuel, litres = engine.get("fuel"), engine.get("litres")
+        if fuel == "electric":  # it takes no engine oil
+            continue
+        if fuel not in FUELS or isinstance(litres, bool) \
+                or not isinstance(litres, int | float) or not 0 < litres <= 20:
+            return None
+        size = round(float(litres), 1)
+        found.setdefault((size, fuel), {"displacement_l": size, "fuel": fuel,
+                                        "name": _field(engine.get("name"), 60)})
+    return list(found.values()) or None
+
+
 class OilModel:
     """Safe to call from several threads. ``cache`` is a ``SQLiteTTLCache`` or None."""
 
@@ -108,28 +152,60 @@ class OilModel:
         facts = car_facts(car)
         key = {"models": [name for name, _ in MODELS], "system": SYSTEM,
                **{name: facts.get(name, "").casefold() for name in SAME_CAR}}
+        return self._asked(NAMESPACE, key, wait, lambda: self._lookup(facts))
+
+    def engines(self, car: dict, words: str, wait: float) -> dict:
+        """Every engine the car was sold with that fits the facts and the customer's own
+        ``words``: ``{"status": "answered", "engines": [{"displacement_l", "fuel", "name"}]}``,
+        "failed" or "pending", as ``ask``. Gemini alone is asked: without its list the
+        customer is asked which engine."""
+        facts, words = car_facts(car), _field(words, 80)
+        key = {"model": MODELS[0][0], "system": ENGINES_SYSTEM, "words": words.casefold(),
+               "facts": {name: value.casefold() for name, value in facts.items()}}
+        return self._asked(ENGINES_NAMESPACE, key, wait, lambda: self._listed(facts, words))
+
+    def _asked(self, namespace: str, key: dict, wait: float, lookup: Any) -> dict:
         if self._cache is not None:
             # The cache is a convenience: a broken one must not stop the lookup.
             with contextlib.suppress(Exception):
-                if cached := self._cache.get(NAMESPACE, key):
+                if cached := self._cache.get(namespace, key):
                     return cached
-        job = self._pool.submit(self._lookup, facts, key)
+        job = self._pool.submit(self._kept, namespace, key, lookup)
         try:
             return job.result(timeout=max(wait, 0))
         except TimeoutError:
             return {"status": "pending"}
 
-    def _lookup(self, facts: dict, key: dict) -> dict:
-        result: dict = {"status": "failed"}
-        for model, seconds in MODELS:
-            if answer := self._call(model, seconds, facts):
-                result = {"status": "answered", **answer}
-                break
+    def _kept(self, namespace: str, key: dict, lookup: Any) -> dict:
+        result = lookup()
         if self._cache is not None:
             with contextlib.suppress(Exception):
                 # A failure is kept a minute, so that retries do not pay for it again.
-                self._cache.put(NAMESPACE, key, result, empty=result["status"] == "failed")
+                self._cache.put(namespace, key, result, empty=result["status"] == "failed")
         return result
+
+    def _lookup(self, facts: dict) -> dict:
+        for model, seconds in MODELS:
+            if answer := self._call(model, seconds, facts):
+                return {"status": "answered", **answer}
+        return {"status": "failed"}
+
+    def _listed(self, facts: dict, words: str) -> dict:
+        model = MODELS[0][0]
+        car = ", ".join(f"{name}: {value}" for name, value in facts.items())
+        if words:
+            car += f"; customer's words: {words}"
+        body = {
+            "model": model, "usage": {"include": True}, "reasoning": {"effort": "low"},
+            "messages": [{"role": "system", "content": ENGINES_SYSTEM},
+                         {"role": "user", "content": ENGINES_QUESTION + car}],
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "engines", "strict": True, "schema": ENGINES_SCHEMA}},
+        }
+        for seconds in ENGINES_TIMEOUTS:
+            if engines := self._post("assistant_oil_engines", model, seconds, body, _engines):
+                return {"status": "answered", "engines": engines}
+        return {"status": "failed"}
 
     def _call(self, model: str, seconds: float, facts: dict) -> dict | None:
         car = ", ".join(f"{name}: {value}" for name, value in facts.items())
@@ -140,6 +216,11 @@ class OilModel:
             "response_format": {"type": "json_schema", "json_schema": {
                 "name": "oil", "strict": True, "schema": SCHEMA}},
         }
+        return self._post("assistant_oil", model, seconds, body, _answer, "no_grade")
+
+    def _post(self, event: str, model: str, seconds: float, body: dict, read: Any,
+              unread: str = "unread") -> Any:
+        """One request, its reply read by ``read``; None when it failed or says nothing."""
         started, cost, answer = time.monotonic(), None, None
         try:
             reply = self._client.post(URL, json=body, timeout=seconds,
@@ -147,8 +228,8 @@ class OilModel:
             reply.raise_for_status()
             data = reply.json()
             cost = (data.get("usage") or {}).get("cost")
-            answer = _answer(data["choices"][0]["message"]["content"])
-            outcome = "answered" if answer else "no_grade"
+            answer = read(data["choices"][0]["message"]["content"])
+            outcome = "answered" if answer else unread
         except httpx.HTTPStatusError as exc:
             outcome = f"http_{exc.response.status_code}"
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError,
@@ -156,6 +237,6 @@ class OilModel:
             outcome = type(exc).__name__
         # Never the request or the reply: they name the customer's car.
         LOGGER.log(logging.INFO if answer else logging.WARNING,
-                   "assistant_oil model=%s outcome=%s seconds=%.1f cost=%s",
-                   model, outcome, time.monotonic() - started, cost)
+                   "%s model=%s outcome=%s seconds=%.1f cost=%s",
+                   event, model, outcome, time.monotonic() - started, cost)
         return answer

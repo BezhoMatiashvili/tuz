@@ -181,6 +181,9 @@
   {"id": "log-33-phone-number", "tags": ["log"], "turns": [
    {"say": "+995 555 12 34 56", "expect": {
      "no_question_about": ["make", "model", "year"], "cards_max": 0}}]},
+  {"id": "log-34-engine-described-in-a-burst", "tags": ["log"], "turns": [
+   {"say": "2015\nwlian\nc207 ze\n3.0 twinturbo\nzetiminda", "kind": "part", "expect": {
+     "no_question_about": ["fuel", "make", "year"], "reply_language": "ka"}}]},
   {"id": "quick-greeting-ka", "tags": ["quick", "smoke"], "turns": [
    {"say": "გამარჯობა", "kind": "quick", "expect": {
      "max_requests": 1, "reply_language": "ka", "cards_max": 0}}]},
