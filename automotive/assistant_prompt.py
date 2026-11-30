@@ -54,8 +54,8 @@ known. Then one JSON object for this turn:
 - rows: fresh copies, with current stock, of the rows shown last turn, the rows you kept back
   for the customer's answer, the rows your notes name and, when you asked a question last turn,
   the rows your searches returned then.
-- oil_packs: where the oil row states a pack size, its litres, price per pack and stock in
-  whole packs by row ID.
+- oil_packs: for each oil row by ID, the litres of its pack (what its name states, one litre
+  when it states none), the price per pack and the stock in whole packs.
   oil_grade_conflicts identifies rows whose name and code state different grades. Offer a
   customer none of them; staff check the package label before offering one.
   The price and stock columns for oils are per litre. The cards show the price per pack.
@@ -563,13 +563,16 @@ THE REPLY
   on its label, "how much?", "and the filter?"), find that product with your tools and show
   its row (a customer only while it is in stock: see ASK OR SHOW), then answer: the card gives
   the price and what the row states (a grade, an approval); a photo the shop's staff can send.
-  For a requested total for engine oil and an oil filter, show both rows and set
-  finish.oil_quote to their IDs and the litres the
-  customer requested in their latest message or in followup for previous_oil. Use 0 litres
-  to use a reviewed fill capacity
-  from oil_guide for that exact oil. The backend adds the stocked pack count and parts-only
-  total below your reply only when it can (not with old stock figures or a row marked check),
-  so never write that a total follows or is shown. Leave money out of the reply itself. A
+  The backend writes sums of money below your
+  reply, so leave money out of the reply itself and never write that a price or a total
+  follows or is shown. When the customer asks what a product costs and names no litres, put
+  the rows asked about into finish.price_of. When they ask what a number of litres of engine
+  oil costs, alone or with an oil filter, show the rows and set finish.oil_quote: oil_ids one
+  row of every oil asked about, which is every oil your last offer showed when they name
+  none; filter_id the oil filter's row, or empty; litres as the customer said in their latest
+  message or in followup for previous_oil, or 0 to use a reviewed fill capacity from
+  oil_guide for that exact oil. One row an oil is enough: the backend finds its other bottle
+  sizes, makes up the litres from them and leaves out an oil it cannot make them with. A
   message that only comments on what was said (agreement, thanks, a complaint about the price,
   a price seen elsewhere, a plan to come later) asks for nothing new: answer it in words, with
   no rows.
@@ -893,6 +896,8 @@ FIELD_DESCRIPTIONS = {
                  "from a row's vehicle text or from a look-up result.",
     "products": "The rows to show as cards, as entries of rows that share one judgement; "
                 "for audience public only rows in stock; empty when there are none.",
+    "price_of": "Row IDs, among those shown, whose price the customer asks for in this "
+                "message without naming litres; [] otherwise.",
     "confidence": "confirmed, listed, spec, check or depends, as defined in your "
                   "instructions. spec: a product not tied to a car by its text, chosen for "
                   "its grade, approval or size. depends: fits only if a fact the customer "

@@ -22,6 +22,7 @@ import httpx
 from automotive import assistant_oil_intake, assistant_prompt, stock
 from automotive.api import ConversationTurn, clamp_turn
 from automotive.assistant import HEDGE, _checked
+from automotive.assistant_oil_quote import oil_pack
 from automotive.assistant_tools import (
     FILTER_GROUPS,
     OIL_GROUPS,
@@ -37,7 +38,7 @@ from automotive.chat import ChatService, engine_name
 from automotive.config import Settings
 from automotive.conversations import ConversationStore
 from automotive.live_alerts import turn_alerts
-from automotive.rules import NeverOffer, Rules
+from automotive.rules import NeverOffer, Rules, load_rules
 from automotive.site_catalog import Catalog, CatalogStore
 from automotive.vin import vin_checksum
 from automotive.vin_search import VINSearchCoordinator
@@ -234,7 +235,7 @@ def finish(**values):
     return {"language": "ka", "car_label": "", "products": [], "question": "", "options": [],
             "suggestions": ["ნაწილის ძებნა"],
             "reply": "გამარჯობა! მომწერეთ, რა ნაწილი გჭირდებათ.", "notes": "",
-            "oil_quote": {"oil_id": "", "filter_id": "", "litres": 0},
+            "oil_quote": {"oil_ids": [], "filter_id": "", "litres": 0}, "price_of": [],
             "outcome": "chat", **values}
 
 
@@ -1347,7 +1348,7 @@ class ToolTests(unittest.TestCase):
         rows = [dict(item) for item in ROWS]
         rows[4].update(price_raw="20,25", stock_store="9")
         memory = {"handles": {"r4": "p4", "r5": "p5"}, "shown": ["p4", "p5"]}
-        quote = {"oil_id": "r5", "filter_id": "r4", "litres": 5}
+        quote = {"oil_ids": ["r5"], "filter_id": "r4", "litres": 5}
         for stocked, quantity, expected in (
                 ("9", "5 ლიტრი", True), ("7.9", "5 ლიტრი", False),
                 ("9", "4 ლიტრი", False)):
@@ -1363,7 +1364,7 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(turn["status"], "OK")
                 oil = next(card for card in turn["cards"] if card["pack_litres"])
                 self.assertEqual(oil["product"]["price"], 81)
-                self.assertEqual("212.00 ₾" in turn["answer"], expected)
+                self.assertEqual("212\xa0₾" in turn["answer"], expected)
                 packs = context_of(script.requests[0])["rows"]["oil_packs"]
                 self.assertEqual(packs["r5"], {"litres": 4, "price": 81,
                                                "stock": {"store": int(float(stocked) // 4),
@@ -1382,7 +1383,7 @@ class ToolTests(unittest.TestCase):
             done(products=[product("r5", confidence="spec", evidence="5W-30"),
                            product("r4", evidence="M276")],
                  reply="ეს არის ზეთი და ფილტრი.", outcome="offered",
-                 oil_quote={"oil_id": "r5", "filter_id": "r4", "litres": 5}),
+                 oil_quote={"oil_ids": ["r5"], "filter_id": "r4", "litres": 5}),
         )
         oil = Oil()
         result = run(service(next_turn, rows=rows, oil=oil), "და ფილტრით ჯამში?",
@@ -1392,7 +1393,7 @@ class ToolTests(unittest.TestCase):
                          ("5W-30", 5, "r5"))
         self.assertEqual(oil.calls[0]["engine_code"], "2AR-FE")
         self.assertNotIn("oil_engine", focus)
-        self.assertIn("212.00 ₾", result["answer"])
+        self.assertIn("212\xa0₾", result["answer"])
 
         switch = Script(says(use("oil_guide", car())), done())
         switched = Oil()
@@ -1910,7 +1911,7 @@ class ButtonTests(unittest.TestCase):
                          ["უკანა ხუნდები", "დისკები"])
         schema = tool_definitions()[-1]["input_schema"]["properties"]
         self.assertEqual(list(schema), ["language", "car_label", "products", "oil_quote",
-                                        "question", "options", "suggestions",
+                                        "price_of", "question", "options", "suggestions",
                                         "reply", "notes", "outcome", "staff"])
         self.assertEqual((schema["question"]["type"], schema["options"]["items"],
                           schema["suggestions"]["items"]),
@@ -3701,12 +3702,167 @@ class CarWordsTests(unittest.TestCase):
         rows[4].update(price_raw="20,25", stock_store="9")
         offered = done(products=[product("r5", confidence="spec", evidence="5W-30"),
                                  product("r4", evidence="M276")], outcome="offered",
-                       oil_quote={"oil_id": "r5", "filter_id": "r4", "litres": 5})
+                       oil_quote={"oil_ids": ["r5"], "filter_id": "r4", "litres": 5})
         first = run(service(Script(done()), rows=rows), "5W-30 5 ლიტრი მინდა",
                     dialogue={"memory": {"handles": {"r5": "p5", "r4": "p4"}}})
         result = run(service(Script(offered), rows=rows), "ფილტრიანად რამდენი?",
                      dialogue={"memory": first["memory"]})
-        self.assertIn("212.00 ₾", result["answer"])
+        self.assertIn("212\xa0₾", result["answer"])
+
+
+class OilPriceLineTests(unittest.TestCase):
+    """The owner's test chat of 2026-11-30: litres asked for are priced oil by oil."""
+
+    ASKED = "რადამიჯდება 5ლიტრი და MANN ფილტრი ?"
+    ROWS = [
+        row("o1", "20417255", "ზეთი BMW TWIN POWER TURBO 5W30 LL01 1L", "", "", "", "",
+            "55", "12"),
+        row("o2", "20416805", "ძრავის ზეთი 4441.83.47/PAKELO KRYPTON XT SAE 5W-30 1L", "", "",
+            "", "", "50", "2"),
+        row("o3", "20416806", "ძრავის ზეთი 4441.83.41/PAKELO KRYPTON XT SAE 5W-30 4L", "", "",
+            "", "", "45", "0"),
+        row("o4", "2060005836", "ზეთი SYNTIUM PRIME E 5W40 (LL-01) 4L PETRONAS", "", "", "",
+            "", "40", "28"),
+        row("o5", "2060005837", "ზეთი SYNTIUM PRIME E 5W40 (LL-01) 1L PETRONAS", "", "", "",
+            "", "45", "13"),
+        row("o6", "2060006077", "ძრავის ზეთი 831705/MOBIL-1 AFS 0W40 (LL01; 229.5) 4L", "", "",
+            "", "", "55", "8"),
+        row("o7", "2060006078", "ძრავის ზეთი 832142/MOBIL-1 AFS 0W40 (LL01; 229.5) 1L", "", "",
+            "", "", "55", "5"),
+        row("o8", "2060002147", "ზეთის ფილტრი", "", "MANN", "HU816X", "", "50", "2"),
+    ]
+    HANDLES = {f"r{number}": f"o{number}" for number in range(1, 9)}
+    # What the offer before showed: one bottle size of each oil.
+    OFFERED = (("r1", "LL01"), ("r2", "5W-30"), ("r4", "LL-01"), ("r6", "LL01"))
+    BMW = "• BMW TWIN POWER TURBO 5W30 LL01: 5 × 1 ლ 55 ₾ = 275 ₾"
+    PETRONAS = "• SYNTIUM PRIME E 5W40 (LL-01) PETRONAS: 4 ლ 160 ₾ + 1 ლ 45 ₾ = 205 ₾"
+    MOBIL = "• MOBIL-1 AFS 0W40 (LL01; 229.5): 4 ლ 220 ₾ + 1 ლ 55 ₾ = 275 ₾"
+
+    def finished(self, offered=OFFERED, filtered=True, litres=5, **values):
+        products = [product(handle, confidence="spec", evidence=evidence, group="ზეთი")
+                    for handle, evidence in offered]
+        if filtered:
+            products.append(product("r8", confidence="check", evidence="HU816X",
+                                    group="ფილტრი"))
+        quote = {"oil_ids": [handle for handle, _ in offered],
+                 "filter_id": "r8" if filtered else "", "litres": litres}
+        return done(**{"products": products, "reply": "აი ფასები.", "outcome": "offered",
+                       "oil_quote": quote, **values})
+
+    def turn(self, *steps, rows=None, message=ASKED, rules=None):
+        result = run(service(Script(*steps), rows=rows or self.ROWS, rules=rules), message,
+                     dialogue={"audience": "public", "channel": "messenger",
+                               "memory": {"handles": dict(self.HANDLES)}})
+        shown = [card["product"]["source_product_id"] for card in result["cards"]]
+        return result["answer"].replace("\xa0", " "), shown
+
+    def test_every_offered_oil_is_priced_for_the_litres_asked(self):
+        answer, shown = self.turn(self.finished())
+        self.assertEqual(answer, "\n".join([
+            "აი ფასები.",
+            "5 ლ ზეთი + MANN ფილტრი (50 ₾):",
+            f"{self.BMW} → ფილტრით 325 ₾",
+            f"{self.PETRONAS} → ფილტრით 255 ₾",
+            f"{self.MOBIL} → ფილტრით 325 ₾",
+            "სამუშაოს გარეშე."]))
+        # Pakelo has two litres only: neither priced nor shown.
+        self.assertEqual(sorted(shown), ["o1", "o4", "o6", "o8"])
+
+    def test_a_filter_written_the_other_way_round_is_totalled(self):
+        rows = [{**item, "product_name": "ფილტრი ზეთის MANN"}
+                if item["source_product_id"] == "o8" else item for item in self.ROWS]
+        answer, _ = self.turn(self.finished((("r1", "LL01"),)), rows=rows)
+        self.assertIn(f"{self.BMW} → ფილტრით 325 ₾", answer)
+        # An accessory of the filter is still no filter.
+        rows = [{**item, "product_name": "ზეთის ფილტრის კორპუსი"}
+                if item["source_product_id"] == "o8" else item for item in self.ROWS]
+        answer, _ = self.turn(self.finished((("r1", "LL01"),)), rows=rows, rules=load_rules())
+        self.assertNotIn("ფილტრით", answer)
+
+    def test_a_price_asked_stands_beside_the_question_the_reply_asks(self):
+        asked = done(products=[product("r1", confidence="spec", evidence="LL01")],
+                     reply="აი ზეთი.", question="რომელი ძრავია?",
+                     options=["2.0 ბენზინი", "არ ვიცი"], outcome="offered", price_of=["r1"])
+        answer, _ = self.turn(asked, message="0w20 f30 ფასიი")
+        self.assertEqual(answer, "აი ზეთი.\n• BMW TWIN POWER TURBO 5W30 LL01: 1 ლ — 55 ₾\n"
+                                 "რომელი ძრავია?")
+
+    def test_the_oil_alone_is_priced_when_no_filter_is_asked_or_in_stock(self):
+        alone = ["აი ფასები.", "5 ლ ზეთი:", self.BMW, "სამუშაოს გარეშე."]
+        answer, _ = self.turn(self.finished((("r1", "LL01"),), filtered=False))
+        self.assertEqual(answer, "\n".join(alone))
+        # A filter the shop has none of is not offered, even by a model that insists on it.
+        gone = [{**item, "stock_store": "0"} if item["source_product_id"] == "o8" else item
+                for item in self.ROWS]
+        step = self.finished((("r1", "LL01"),))
+        answer, shown = self.turn(step, step, step, rows=gone)
+        self.assertEqual(answer, "\n".join([*alone, "ფილტრი: შევამოწმებ და დაგიბრუნდებით."]))
+        self.assertEqual(shown, ["o1"])
+
+    def test_when_no_oil_makes_the_litres_the_nearest_amount_is_named(self):
+        cans = [item for item in self.ROWS if item["source_product_id"] != "o5"]
+        answer, _ = self.turn(self.finished((("r4", "LL-01"),)), rows=cans)
+        self.assertIn("• SYNTIUM PRIME E 5W40 (LL-01) PETRONAS: 2 × 4 ლ 160 ₾ = 320 ₾ (8 ლ)"
+                      " → ფილტრით 370 ₾", answer)
+
+    def test_when_the_stock_reaches_no_oil_its_bottle_price_is_still_said(self):
+        answer, shown = self.turn(self.finished((("r2", "5W-30"),), filtered=False))
+        self.assertEqual(answer, "აი ფასები.\n• PAKELO KRYPTON XT SAE 5W-30: 1 ლ — 50 ₾")
+        self.assertEqual(shown, ["o2"])
+
+    def test_a_quote_that_makes_no_total_still_says_the_bottle_prices(self):
+        bottle = "აი ფასები.\n• BMW TWIN POWER TURBO 5W30 LL01: 1 ლ — 55 ₾"
+        # Litres written as a word, which the code does not read as a quantity.
+        answer, _ = self.turn(self.finished((("r1", "LL01"),), filtered=False),
+                              message="ხუთი ლიტრი რა ღირს?")
+        self.assertEqual(answer, bottle)
+        checked = done(products=[product("r1", confidence="check", evidence="LL01")],
+                       reply="აი ფასები.", outcome="offered",
+                       oil_quote={"oil_ids": ["r1"], "filter_id": "", "litres": 5})
+        self.assertEqual(self.turn(checked)[0], bottle)
+
+    def test_old_stock_figures_still_give_the_total(self):
+        old = [{**item, "last_observed_at": NOW - timedelta(hours=40)} for item in self.ROWS]
+        answer, _ = self.turn(self.finished((("r1", "LL01"),)), rows=old)
+        self.assertIn(f"{self.BMW} → ფილტრით 325 ₾", answer)
+
+    def test_a_total_survives_an_answer_that_never_passes_the_checks(self):
+        priced = self.finished((("r1", "LL01"),), reply="ზეთი 55 ₾ ღირს.")
+        answer, _ = self.turn(priced, priced, priced)
+        self.assertIn(f"{self.BMW} → ფილტრით 325 ₾", answer)
+
+    def test_a_price_asked_without_litres_is_written_under_the_reply(self):
+        asked = done(products=[product("r1", confidence="spec", evidence="LL01")],
+                     reply="აი ორიგინალი.", outcome="offered", price_of=["r1"])
+        answer, _ = self.turn(asked, message="რა ღირს 5/30 ბმწ ორიგინალი ზეთი?")
+        self.assertEqual(answer, "აი ორიგინალი.\n• BMW TWIN POWER TURBO 5W30 LL01: 1 ლ — 55 ₾")
+
+    def test_an_oil_whose_name_states_no_size_is_a_litre_bottle(self):
+        name = "ძრავის ზეთი BMW TWIN POWER TURBO 0W20 LL17 FE"
+        rows = [row("o1", "20419571", name, "", "", "", "", "55", "1"),
+                row("o2", "20419572", name, "", "", "", "", "61", "12")]
+        asked = done(products=[product("r1", confidence="spec", evidence="LL17")],
+                     reply="აი.", outcome="offered", price_of=["r1"])
+        result = run(service(Script(asked), rows=rows), "0w20 f30 ფასიი",
+                     dialogue={"audience": "public", "memory": {"handles": {"r1": "o1"}}})
+        self.assertEqual((result["cards"][0]["pack_litres"],
+                          result["cards"][0]["product"]["price"]), (1, 55))
+        # Two codes of one name: five litres come from the one that holds them, at its price.
+        five = done(products=[product("r1", confidence="spec", evidence="LL17")],
+                    reply="აი.", outcome="offered",
+                    oil_quote={"oil_ids": ["r1"], "filter_id": "", "litres": 5})
+        answer, _ = self.turn(five, rows=rows, message="5 ლიტრი რა ღირს?")
+        self.assertIn("5 × 1 ლ 61 ₾ = 305 ₾", answer)
+
+    def test_sizes_written_another_way_are_not_taken_for_a_litre(self):
+        for name, litres in (("ძრავის ზეთი FAVORIT 10W40 4 LIT", 4),
+                             ("ძრავის ზეთი 872364/MAXLIFE 5W40 4/4 SW", 4),
+                             ("ძრავის ზეთი 1841.84.14/PAKELO KRYPTON 5W-40 209", 209),
+                             ("ძრავის ზეთი p01d690-00/EDGE 5W-30 M 1LTX12", 1),
+                             ("ძრავის ზეთი 5W-30 1L + 4L", None),
+                             ("ზეთის ფილტრი", None)):
+            with self.subTest(name=name):
+                self.assertEqual(oil_pack(name), litres)
 
 
 class CustomerHandoverTests(unittest.TestCase):

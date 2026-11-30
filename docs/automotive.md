@@ -902,6 +902,17 @@ The reply follows the customer's language (Georgian, English, Russian; Georgian 
 Latin letters is answered in Georgian script). Labels of the page stay Georgian or English.
 Web research is not part of a live turn any more.
 
+Sums of money under a reply are written by the code, never by the model. For a number of litres
+of engine oil (`finish.oil_quote`) the code takes each oil the model names, finds its other pack
+sizes in the catalogue (the same name apart from article number and size), and prices the
+litres from the packs in stock: exactly where the packs allow it, the cheapest way. An oil that
+cannot make the litres while another can is left out with its card; when none can make them
+exactly, the smallest amount above is named. The oil filter's total stands beside each oil, also
+for a filter judged `check`. The sum follows the quantities last read, however old they are.
+When the stock reaches no oil, each oil's bottle price is written instead. A price asked without
+litres (`finish.price_of`) is written the same way. An oil whose name states no pack size is a
+one-litre pack.
+
 The engine prepares itself when a conversation opens (it builds the catalogue index and
 has the provider read the fixed part of the prompt), so both screens open the conversation
 when the customer starts to write, not when the message is sent.

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import re
-from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, localcontext
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
 from automotive import stock
 from automotive.categories import OIL_EXCLUSIONS, PATTERNS
-from automotive.oil_match import normalize_grade, pack_litres
+from automotive.oil_match import PACK, normalize_grade, pack_litres
 
 _FLUID = re.compile(
     r"^(?:ზეთი|(?:ძრავის|ტრანსმისიის|კოლოფის|ჰიდრავლიკის|რედუქტორის|კომპრესორის|ხიდის)"
@@ -20,6 +20,14 @@ _VOLUME = re.compile(
     r"(?<![\w.,/\-])(\d{1,3}(?:[.,]\d{1,3})?)\s*"
     r"(?:lit(?:res?|ers?)|ltr|lt|l|ლიტრ[ა-ჰ]*|ლ|литр[а-яё]*|л)(?!\w)", re.IGNORECASE,
 )
+# Sizes the shop writes in ways the pack reading does not know: "4 LIT", Valvoline's box
+# "4/4 SW", and a drum named by its bare size at the end.
+_SIZE = re.compile(
+    r"(?<![\w.,])(\d{1,3})\s*lit(?![a-z])|\d+/(\d{1,2})\s+n?sw\b|(?<![\w.,/\-])(20\d)\s*$",
+    re.IGNORECASE,
+)
+# The article number some names open with ("831705/MOBIL-1 ...").
+_ARTICLE = re.compile(r"^[\w.\-]*\d[\w.\-]*\s*/\s*")
 
 
 def is_oil(name: str) -> bool:
@@ -32,11 +40,26 @@ def is_engine_oil(name: str) -> bool:
 
 
 def is_oil_filter(name: str) -> bool:
-    return bool(re.search(PATTERNS["oil_filter"], name, re.IGNORECASE))
+    # The catalogue writes it both ways round: "ზეთის ფილტრი" and "ფილტრი ზეთის MANN".
+    return bool(re.search(PATTERNS["oil_filter"] + r"|ფილტრი\s+ზეთი?ს(\W|$)", name, re.IGNORECASE))
 
 
 def oil_pack(name: str) -> float | None:
-    return pack_litres(name) if is_oil(name) else None
+    """The litres of one pack of an oil row: what its name states, and one litre when it
+    states no size (the owner's rule). None for a name stating two sizes, or no oil."""
+    if not is_oil(name):
+        return None
+    if PACK.search(name):
+        return pack_litres(name)
+    written = _SIZE.search(name.strip())
+    return float(next(filter(None, written.groups()))) if written else 1.0
+
+
+def oil_title(name: str) -> str:
+    """An oil's name without its "ზეთი" opening, article number and pack size: the same for
+    every pack of one oil."""
+    title = _ARTICLE.sub("", _FLUID.sub("", name.strip()).strip())
+    return " ".join(_VOLUME.sub(" ", title).split())
 
 
 def oil_grade_conflict(name: str, code: str) -> bool:
@@ -76,19 +99,27 @@ def requested_litres(text: str) -> set[float]:
     return {float(match.replace(",", ".")) for match in _VOLUME.findall(text)}
 
 
-def oil_filter_total(oil: dict, oil_filter: dict, litres: float) -> tuple[int, float] | None:
-    pack = Decimal(str(oil["pack_litres"]))
-    count = int((Decimal(str(litres)) / pack).to_integral_value(rounding=ROUND_CEILING))
-    for card, needed in ((oil, count), (oil_filter, 1)):
-        product = card["product"]
-        if card["availability_status"] not in (stock.IN_STORE, stock.WITHIN_HOURS):
-            return None
-        counts = product.get("stock") or {}
-        if sum(stock.parse_count(counts.get(key)) or 0 for key in ("store", "tuz11")) < needed:
-            return None
-        if pack_price(product.get("price"), 1) is None:
-            return None
-    total = Decimal(str(oil["product"]["price"])) * count
-    total += Decimal(str(oil_filter["product"]["price"]))
+def fill(packs: list[tuple[float, float, int]],
+         litres: float) -> tuple[float, float, list[tuple[float, float, int]]] | None:
+    """The cheapest way to buy exactly ``litres`` from ``packs`` of (litres, price, in stock), or
+    else the smallest amount above: (litres bought, total, [(litres, price, number)]), the
+    larger packs first. None when the stock does not reach the litres."""
+    wanted = Decimal(str(litres))
+    best: dict[Decimal, tuple[Decimal, int, list]] = {Decimal(0): (Decimal(0), 0, [])}
+    for size, price, stocked in sorted(packs, reverse=True):
+        step, cost = Decimal(str(size)), Decimal(str(price))
+        for volume, (total, bought, picked) in list(best.items()):
+            for number in range(1, stocked + 1):
+                if volume + step * (number - 1) >= wanted:
+                    break
+                reached = volume + step * number
+                found = (total + cost * number, bought + number, [*picked, (size, price, number)])
+                if reached not in best or found[:2] < best[reached][:2]:
+                    best[reached] = found
+    covering = [volume for volume in best if volume >= wanted]
+    if not covering:
+        return None
+    volume = min(covering)
+    total, _, picked = best[volume]
     rounded = _money(total)
-    return (count, rounded) if rounded is not None else None
+    return (float(volume), rounded, picked) if rounded is not None else None

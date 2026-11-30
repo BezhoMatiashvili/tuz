@@ -345,14 +345,17 @@ def tool_definitions(ttl: str = "") -> list[dict]:
             "products": _field("array", "products", items=product),
             "oil_quote": {
                 **_schema({
-                    "oil_id": {"type": "string", "description": "Selected engine oil row ID."},
+                    "oil_ids": {"type": "array", "items": {"type": "string"}, "description":
+                                "Row IDs of the engine oils to price, one for each oil."},
                     "filter_id": {"type": "string", "description": "Selected oil filter row ID."},
                     "litres": {"type": "number", "description":
                                "Litres requested by the customer, or 0 for a reviewed fill."},
                 }),
-                "description": "Request a calculated parts-only oil and filter total when "
-                               "asked for one. Otherwise send empty IDs and 0 litres.",
+                "description": "Request calculated prices for a number of litres of engine oil, "
+                               "with the total with an oil filter when one is asked for. "
+                               "Otherwise send no IDs and 0 litres.",
             },
+            "price_of": _strings("price_of"),
             "question": _field("string", "question"),
             "options": _strings("options"),
             "suggestions": _strings("suggestions"),
