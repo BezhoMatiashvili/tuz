@@ -43,11 +43,12 @@ footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);color:v
 
 <h2>ვინ ვართ</h2>
 <p>{{ shop.name_ka }} ({{ shop.name_en }}) არის ავტოსერვისი და ავტონაწილების მაღაზია. მისამართი: {{ shop.address_ka }}. ტელეფონი: <a href="tel:{{ shop.phone_link }}">{{ shop.phone }}</a>.</p>
-<p>ეს პოლიტიკა განმარტავს, როგორ ვამუშავებთ თქვენს მონაცემებს, როცა ჩვენს Facebook გვერდს „{{ shop.page_name }}“ Messenger-ით წერთ ან მის პოსტებზე კომენტარს ტოვებთ.</p>
+<p>ეს პოლიტიკა განმარტავს, როგორ ვამუშავებთ თქვენს მონაცემებს, როცა ჩვენს Facebook გვერდს „{{ shop.page_name }}“ Messenger-ით წერთ, მის პოსტებზე კომენტარს ტოვებთ ან ჩვენი საიტის ჩატში ფოტოს ან ხმოვანს გვიგზავნით.</p>
 
 <h2>რა მონაცემებს ვიღებთ</h2>
 <ul>
   <li>შეტყობინებებს, რომლებსაც ჩვენს გვერდს Messenger-ით უგზავნით, მათ შორის ფოტოებს, ხმოვან შეტყობინებებსა და სხვა ფაილებს;</li>
+  <li>საიტის ჩატში გაგზავნილ ფოტოებსა და ხმოვან შეტყობინებებს;</li>
   <li>კომენტარებს, რომლებსაც ჩვენი გვერდის პოსტებსა და რეკლამებზე ტოვებთ;</li>
   <li>თქვენს სახელს, როგორც ის Facebook-ზე ჩანს, და Meta-ს მიერ მინიჭებულ საიდენტიფიკაციო ნომერს (page-scoped ID), რომელიც მხოლოდ ჩვენს გვერდზე მოქმედებს;</li>
   <li>ინფორმაციას, რომელი რეკლამიდან ან ბმულიდან დაგვიკავშირდით;</li>
@@ -70,11 +71,12 @@ footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);color:v
   <li><strong>Meta Platforms</strong> — Facebook-ისა და Messenger-ის მფლობელი კომპანია, რომლის მეშვეობითაც თქვენს შეტყობინებებს ვიღებთ. მონაცემებს ის საკუთარი <a href="https://www.facebook.com/privacy/policy/">კონფიდენციალურობის პოლიტიკით</a> ამუშავებს.</li>
   <li><strong>OpenRouter</strong> და <strong>Anthropic</strong> (აშშ) — ხელოვნური ინტელექტის სერვისი, რომელიც ავტომატურ პასუხებს წერს. პასუხის დასაწერად ისინი მიმოწერის ტექსტს იღებენ და საკუთარი წესებით ამუშავებენ (<a href="https://openrouter.ai/privacy">OpenRouter</a>, <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>).</li>
   <li><strong>Google</strong> და <strong>OpenAI</strong> (აშშ), OpenRouter-ის მეშვეობით — ზეთის შესარჩევად ისინი მხოლოდ მანქანის ტექნიკურ მონაცემებს იღებენ (მარკა, მოდელი, წელი, ძრავი), არა VIN კოდს და არა მიმოწერას (<a href="https://policies.google.com/privacy">Google</a>, <a href="https://openai.com/policies/privacy-policy">OpenAI</a>).</li>
+  <li><strong>Google</strong>, და VIN-ის გადასამოწმებლად <strong>OpenAI</strong>-ის მოდელი (მას უშვებს OpenAI ან <strong>Microsoft</strong>), OpenRouter-ის მეშვეობით — ფოტოსა და ხმოვანის წასაკითხად მათ თავად ფაილი ეგზავნებათ, მათ შორის მასზე ნაჩვენები VIN კოდი და პირადი მონაცემები (მაგალითად, ტექპასპორტზე). გამოიყენება მხოლოდ ისეთი რეჟიმი, რომელშიც ფაილს არ ინახავენ (<a href="https://policies.google.com/privacy">Google</a>, <a href="https://privacy.microsoft.com/privacystatement">Microsoft</a>).</li>
 </ul>
 <p>სხვას თქვენს მონაცემებს არ გადავცემთ, თუ ამას კანონი არ მოითხოვს.</p>
 
 <h2>სად და რამდენ ხანს ვინახავთ</h2>
-<p>მიმოწერას ვინახავთ ჩვენს საკუთარ მონაცემთა ბაზაში, საქართველოში, მანამ, სანამ მის წაშლას არ მოგვთხოვთ. შემოსული შეტყობინებების ტექნიკურ ასლებს {{ shop.inbox_days }} დღეში ვშლით.</p>
+<p>მიმოწერას ვინახავთ ჩვენს საკუთარ მონაცემთა ბაზაში, საქართველოში, მანამ, სანამ მის წაშლას არ მოგვთხოვთ. შემოსული შეტყობინებების ტექნიკურ ასლებს {{ shop.inbox_days }} დღეში ვშლით. ფოტოსა და ხმოვანს ჩვენ არ ვინახავთ: ინახება მხოლოდ მათგან წაკითხული ტექსტი.</p>
 
 <h2>თქვენი უფლებები</h2>
 <p>შეგიძლიათ გაიგოთ, რა მონაცემები გვაქვს თქვენ შესახებ, მოითხოვოთ მათი გასწორება ან წაშლა. ამისთვის მოგვწერეთ Messenger-ში ან დაგვირეკეთ: <a href="tel:{{ shop.phone_link }}">{{ shop.phone }}</a>. წაშლისთვის საკმარისია მოგვწეროთ: „წაშალეთ ჩემი მონაცემები“. მოთხოვნას {{ shop.answer_days }} დღის ვადაში შევასრულებთ და შედეგს შეგატყობინებთ. დაწვრილებით: <a href="/data-deletion{{ suffix }}">მონაცემების წაშლა</a>.</p>
@@ -94,11 +96,12 @@ footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);color:v
 
 <h2>Who we are</h2>
 <p>{{ shop.name_en }} (<span lang="ka">{{ shop.name_ka }}</span>) is a car service and car parts shop at {{ shop.address_en }}. Phone: <a href="tel:{{ shop.phone_link }}">{{ shop.phone }}</a>.</p>
-<p>This policy explains how we handle your data when you write to our Facebook page “<span lang="ka">{{ shop.page_name }}</span>” on Messenger or comment on its posts.</p>
+<p>This policy explains how we handle your data when you write to our Facebook page “<span lang="ka">{{ shop.page_name }}</span>” on Messenger, comment on its posts, or send a photo or voice message in the chat on our website.</p>
 
 <h2>What we collect</h2>
 <ul>
   <li>The messages you send to our page on Messenger, including photos, voice messages and other files;</li>
+  <li>photos and voice messages sent in the chat on our website;</li>
   <li>comments you leave on our page’s posts and ads;</li>
   <li>your name as Facebook shows it, and the ID number Meta assigns you for our page only (page-scoped ID);</li>
   <li>which of our ads or links you contacted us from;</li>
@@ -121,11 +124,12 @@ footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);color:v
   <li><strong>Meta Platforms</strong>, the company behind Facebook and Messenger, through which your messages reach us. It processes data under its own <a href="https://www.facebook.com/privacy/policy/">privacy policy</a>.</li>
   <li><strong>OpenRouter</strong> and <strong>Anthropic</strong> (USA), the artificial intelligence service that writes the automatic replies. They receive the text of the conversation to write a reply and handle it under their own terms (<a href="https://openrouter.ai/privacy">OpenRouter</a>, <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>).</li>
   <li><strong>Google</strong> and <strong>OpenAI</strong> (USA), through OpenRouter. To choose an engine oil they receive only technical facts about the car (make, model, year, engine), never the VIN or the conversation (<a href="https://policies.google.com/privacy">Google</a>, <a href="https://openai.com/policies/privacy-policy">OpenAI</a>).</li>
+  <li><strong>Google</strong>, and to check a VIN an <strong>OpenAI</strong> model (run by OpenAI or <strong>Microsoft</strong>), through OpenRouter. To read a photo or a voice message they receive the file itself, including any VIN or personal data shown on it (for example on a registration certificate). Only a mode that keeps no copy of the file is used (<a href="https://policies.google.com/privacy">Google</a>, <a href="https://privacy.microsoft.com/privacystatement">Microsoft</a>).</li>
 </ul>
 <p>We pass your data to no one else unless the law requires it.</p>
 
 <h2>Where and how long we keep it</h2>
-<p>We keep conversations in our own database in Georgia until you ask us to delete them. Technical copies of incoming messages are deleted within {{ shop.inbox_days }} days.</p>
+<p>We keep conversations in our own database in Georgia until you ask us to delete them. Technical copies of incoming messages are deleted within {{ shop.inbox_days }} days. We do not keep your photos or voice messages: only the text read from them is stored.</p>
 
 <h2>Your rights</h2>
 <p>You can ask what data we hold about you, and ask us to correct or delete it. Write to us on Messenger or call <a href="tel:{{ shop.phone_link }}">{{ shop.phone }}</a>. To have your data deleted, it is enough to write “delete my data”. We act on a request within {{ shop.answer_days }} days and tell you when it is done. Details: <a href="/data-deletion{{ suffix }}">Delete your data</a>.</p>

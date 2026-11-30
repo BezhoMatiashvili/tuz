@@ -554,6 +554,20 @@ class SiteContentTests(unittest.TestCase):
         self.assertEqual((blanked["title"], errors),
                          (pair("", "Fine"), {"title.ka": "TOO_LONG"}))
 
+    def test_a_chat_stored_before_photos_and_voice_keeps_its_switch(self):
+        # Production's row has no media flags: the chat stays as the owner set it and the new
+        # switches read as off.
+        self.repository.content["sections"]["chat"] = {
+            "section_key": "chat", "version": 3,
+            "document": {"enabled": True, "launcher": pair("ჩატი", "Chat"),
+                         "greeting": pair("გამარჯობა", "Hello")}}
+        content = SiteContent(self.repository, clock=self.clock)
+        with self.assertLogs("automotive.site_content", "WARNING"):
+            chat = content.snapshot()["sections"]["chat"]
+        self.assertEqual((chat["enabled"], chat["media_site"], chat["media_messenger"]),
+                         (True, False, False))
+        self.assertEqual(chat["greeting"], pair("გამარჯობა", "Hello"))
+
     def test_a_switch_that_cannot_be_read_stays_off(self):
         # The packaged default for the chat is on. A stored flag that is missing or is
         # not a real boolean must not be "repaired" into switching the public chat on.

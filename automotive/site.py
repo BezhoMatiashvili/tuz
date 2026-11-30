@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from automotive.live_store import LiveStore
 from automotive.live_web import LiveRecorder
+from automotive.media_reader import MediaReader
 from automotive.meta_db import MetaDatabase
 from automotive.prompt_library import PromptStore
 from automotive.rules import Rules
@@ -144,6 +145,9 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
                 settings, chat_service, repository, vin_service, catalog_store,
                 _paced(getattr(settings, "site_chat_daily_turns", 300)),
                 overrides.get("public_search"), live=recorder)
+            openrouter = str(getattr(settings, "openrouter_api_key", "") or "")
+            chat.reader = overrides.get("media_reader") or (
+                MediaReader(openrouter) if openrouter else None)
         except Exception:  # The site still serves pages and search without the assistant.
             LOGGER.warning("site_chat_unavailable")
             if recorder is not None:
@@ -151,7 +155,8 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
 
     pages = Pages(content=content, catalog_store=catalog_store,
                   chat_available=lambda: chat is not None,
-                  public_origin=origins[0] if origins else "")
+                  public_origin=origins[0] if origins else "",
+                  media_available=lambda: chat is not None and chat.reader is not None)
     media = MediaCache(site_repository)
 
     @asynccontextmanager
@@ -172,7 +177,8 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
         catalog_store, vin_service,
         _paced(getattr(settings, "site_vin_daily_decodes", 200))))
     app.include_router(build_chat_router(
-        chat, lambda: bool(content.snapshot()["sections"]["chat"].get("enabled"))))
+        chat, lambda: bool(content.snapshot()["sections"]["chat"].get("enabled")),
+        lambda: bool(content.snapshot()["sections"]["chat"].get("media_site"))))
     app.include_router(build_auth_router(auth))
     app.include_router(build_admin_router(
         auth=auth, repository=site_repository, content=content, catalog_store=catalog_store,

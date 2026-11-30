@@ -25,10 +25,20 @@
       <label class="sr-only" for="chat-input">{{ t["chat.message"] }}</label>
       <span class="chat__count" aria-hidden="true" hidden>0/500</span>
     </div>
-    <div class="chat__row">
+    <div class="chat__row{% if media_on %} chat__row--media{% endif %}">
+      {% if media_on %}
+      <button class="chat__tool" type="button" aria-label="{{ t['chat.photo'] }}" data-chat-photo>{{ icon("camera") }}</button>
+      {% endif %}
       <textarea class="input chat__input" id="chat-input" name="message" rows="1" maxlength="500" placeholder="{{ t['chat.placeholder'] }}" enterkeyhint="send" autocomplete="off"></textarea>
+      {% if media_on %}
+      <button class="chat__tool" type="button" aria-label="{{ t['chat.mic'] }}" data-chat-mic hidden>{{ icon("microphone") }}</button>
+      {% endif %}
       <button class="chat__send" type="submit" aria-label="{{ t['chat.send'] }}">{{ icon("paper-plane-right") }}</button>
     </div>
+    {% if media_on %}
+    <p class="chat__note">{{ t["chat.media_note"] }}
+      {% if lang == "ka" %}<a href="/privacy" target="_blank" rel="noopener">{{ t["chat.privacy"] }}</a>{% else %}<a href="/privacy/en" target="_blank" rel="noopener">{{ t["chat.privacy"] }}</a>{% endif %}</p>
+    {% endif %}
   </form>
 </dialog>
 {% endif %}

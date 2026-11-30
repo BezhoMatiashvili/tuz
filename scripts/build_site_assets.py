@@ -166,6 +166,7 @@ ICON_NAMES: tuple[str, ...] = (
     "magnifying-glass", "caret-down", "caret-left", "caret-right", "arrow-right",
     "arrow-up-right", "arrow-clockwise", "plus", "warning", "info", "envelope-simple",
     "paper-plane-right", "whatsapp-logo", "facebook-logo", "instagram-logo", "tiktok-logo",
+    "camera", "microphone",
 )
 
 # Icons that CSS uses as a background image cannot take `currentColor`, and the policy

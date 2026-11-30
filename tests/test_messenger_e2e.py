@@ -53,6 +53,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 
+from automotive.media_reader import Reading
 from automotive.messenger_engine import EngineResult, clean_state
 from automotive.messenger_render import bot_switched_text
 from automotive.messenger_worker import JOB_NAMES, MessengerWorker
@@ -657,6 +658,36 @@ class MessengerEndToEndTests(unittest.TestCase):
         return self.wait_for(handled, f"{count} handled inbox rows")
 
     # -- the bot ------------------------------------------------------------------------------
+
+    def test_a_voice_message_is_read_with_the_worker_login_and_answered(self):
+        # The two database writes of reading: the link from meta_inbox, the words onto the
+        # message, both with the worker's own grants.
+        self.bot_on()
+        read: list[str] = []
+        words = "⟦🎤 წინა ხუნდები მინდა⟧"
+
+        class Reader:
+            def read_all(self, urls):
+                read.extend(urls)
+                return [Reading(words, 0.001) for _ in urls]
+
+        self.worker.media = Reader()
+        self.engine.media_enabled = lambda: True
+        url = "https://cdn.fbsbx.com/v/audioclip.mp4?signature=kept-secret"
+        self.said.extend([url, "წინა ხუნდები მინდა"])  # neither may reach a log line
+        item = {"sender": {"id": PSID}, "recipient": {"id": PAGE},
+                "timestamp": int(datetime.now(UTC).timestamp() * 1000),
+                "message": {"mid": "m_v1",
+                            "attachments": [{"type": "audio", "payload": {"url": url}}]}}
+        response = self.post(self.body(item))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.wait_reply("messenger", "m_v1")["status"], "sent")
+        self.assertEqual(read, [url])
+        self.assertEqual(self.engine.calls[0]["text"], words)
+        row = self.rows("SELECT body, attachments FROM garage.messenger_messages "
+                        "WHERE mid = 'm_v1'")[0]
+        self.assertEqual((row["body"], row["attachments"]),
+                         (words, [{"type": "audio", "read": "done"}]))
 
     def test_a_signed_message_is_answered_once_after_the_quiet_window(self):
         self.bot_on()

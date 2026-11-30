@@ -9,25 +9,29 @@ names, sources, the vehicle record and token usage stay with the staff workspace
 
 from __future__ import annotations
 
+import hashlib
 import html
 import inspect
 import logging
 import re
 import time
 import weakref
+from functools import partial
 from threading import Lock
 from typing import Annotated, Any, Literal
 
+import anyio
 from fastapi import APIRouter, Query, Request
 from fastapi import Path as PathParameter
 from pydantic import BaseModel, ConfigDict, Field
 
-from automotive import chat_contract
+from automotive import chat_contract, media_reader, media_text
 from automotive.assistant_oil_quote import is_oil, oil_pack, pack_price
 from automotive.chat import VIN_PATTERN
 from automotive.conversations import ConversationError, ConversationStore, live_warning
 from automotive.replies import make_name
 from automotive.site_auth import ip_key, wide_key
+from automotive.site_guard import DailyBudget
 
 LOGGER = logging.getLogger(__name__)
 AVAILABILITY = {"IN_STORE": "in_stock", "WITHIN_1_2_HOURS": "soon",
@@ -328,6 +332,15 @@ class PublicChat:
         self._owned: dict[str, str] = {}
         self._idle: dict[str, float] = {}  # conversation id -> when the store lets it go
         self._said: dict[str, str] = {}  # conversation id -> its visitor's words, plain()
+        # Photos and voice messages: media_reader.MediaReader, or None (not read). Each reading
+        # is paid, so it has its own day: for one address, and for the whole site paced by the
+        # hour.
+        self.reader: Any = None
+        self.media_daily = DailyBudget(150, per_hour=38)
+        self.media_per_address = 10
+        self._media_sent: dict[tuple, int] = {}
+        # conversation id -> (digest, reading) of its last file, so "Try again" reads nothing
+        self._heard: dict[str, tuple[str, media_reader.Reading]] = {}
         self._running: dict[Any, tuple[float, str]] = {}  # turn id -> (deadline, address)
         self._sent: dict[tuple[int, str], int] = {}
 
@@ -339,7 +352,7 @@ class PublicChat:
 
     def _drop(self, identifier: str) -> None:
         """Forget a conversation. Call with the lock held."""
-        for table in (self._owned, self._idle, self._said):
+        for table in (self._owned, self._idle, self._said, self._heard):
             table.pop(identifier, None)
 
     def _forget_expired(self) -> None:
@@ -395,6 +408,67 @@ class PublicChat:
                choice: int | None = None) -> dict:
         """Start a turn. ``choice`` is the number of the answer the visitor tapped, when
         the message came from one of the buttons under a question."""
+        return self._start(self._reserve(address, identifier), identifier,
+                           media_text.typed(message), language, choice)
+
+    def media(self, address: str, identifier: str, data: bytes, language: str,
+              deadline: float | None = None) -> dict:
+        """A photo or a voice message: read it and start a turn on what it says, which never
+        goes back to the browser to be sent. {"unreadable": True} when it cannot be read."""
+        if self.reader is None:
+            raise ConversationError("MEDIA_DISABLED", 503)
+        # The message's own checks and charges come first: nothing is paid for a visitor who
+        # could not send the words anyway.
+        ticket = self._reserve(address, identifier)
+        digest = hashlib.sha256(data).hexdigest()
+        try:
+            muted = self.store.muted(identifier)
+            with self._lock:
+                kept = self._heard.get(identifier)
+            if muted or not media_reader.readable(data):
+                reading = media_reader.Reading()
+            elif kept and kept[0] == digest:
+                reading = kept[1]
+            elif not self._media_take(address):
+                raise ConversationError("CHAT_MEDIA_LIMIT", 429)
+            else:
+                reading = self.reader.read(data, deadline=deadline)
+        except BaseException:
+            self._give_back(ticket)
+            raise
+        if muted:  # Staff answer this visitor: nothing is read.
+            return {**self._start(ticket, identifier, media_text.UNREAD, language, None),
+                    "shown": ""}
+        if not reading.text:
+            self._give_back(ticket)
+            return {"unreadable": True}
+        with self._lock:
+            if identifier in self._owned:
+                self._heard[identifier] = (digest, reading)
+        started = self._start(ticket, identifier, reading.text, language, None)
+        # The visitor reads back their own words; what a photo showed stays on the server.
+        spoken = reading.text.startswith(media_text.OPEN + media_text.VOICE)
+        return {**started, "shown": media_text.own_words(reading.text) if spoken else ""}
+
+    def _media_take(self, address: str) -> bool:
+        day = int(self.wall() // 86400)
+        with self._lock:
+            self._media_sent = {key: count for key, count in self._media_sent.items()
+                                if key[0] == day}
+            counted = [((day, address), self.media_per_address)]
+            if (wide := wide_key(address)) is not None:
+                counted.append(((day, wide), 2 * self.media_per_address))
+            if any(self._media_sent.get(key, 0) >= limit for key, limit in counted):
+                return False
+            if not self.media_daily.take():
+                return False
+            for key, _ in counted:
+                self._media_sent[key] = self._media_sent.get(key, 0) + 1
+        return True
+
+    def _reserve(self, address: str, identifier: str) -> tuple:
+        """Check that the visitor may send a message now, and charge it and hold its slot:
+        (what was counted, reservation, slot), for _start or _give_back."""
         day = int(self.wall() // 86400)
         with self._lock:
             # An id this facade did not issue never reaches the store: submit() would start
@@ -418,13 +492,32 @@ class PublicChat:
             for key, _ in counted:
                 self._sent[key] = self._sent.get(key, 0) + 1
             self._renew(identifier)
-            self._said[identifier] = (self._said.get(identifier, "") + " "
-                                      + plain(message))[-SAID_LIMIT:]
             # The slot is taken now, under the lock, so two messages arriving together
             # cannot both slip past the limits above.
             slot = (self.clock() + getattr(self.store, "turn_seconds", 75) + 5, address)
             reservation = object()
             self._running[reservation] = slot
+        return counted, reservation, slot, address
+
+    def _give_back(self, ticket: tuple) -> None:
+        """Nothing was started for a reserved message: nothing is charged for it."""
+        counted, reservation = ticket[0], ticket[1]
+        with self._lock:
+            self._running.pop(reservation, None)
+            for key, _ in counted:
+                if self._sent.get(key, 0) > 0:
+                    self._sent[key] -= 1
+        refund = getattr(self.daily, "refund", None)
+        if refund is not None:
+            refund()
+
+    def _start(self, ticket: tuple, identifier: str, message: str, language: str,
+               choice: int | None) -> dict:
+        counted, reservation, slot, address = ticket
+        with self._lock:
+            self._said[identifier] = (self._said.get(identifier, "") + " "
+                                      + plain(media_text.own_words(
+                                          message, documents=False)))[-SAID_LIMIT:]
         live = getattr(self.store, "live", None)
         if live is not None:
             try:
@@ -436,17 +529,11 @@ class PublicChat:
                       if choice is not None and _takes_choice(self.store.submit) else {})
             started = self.store.submit(identifier, message, language=language, **tapped)
         except BaseException as exc:
-            with self._lock:
-                self._running.pop(reservation, None)
-                # No turn was started, so nothing is charged for it.
-                for key, _ in counted:
-                    if self._sent.get(key, 0) > 0:
-                        self._sent[key] -= 1
-                if isinstance(exc, ConversationError) and exc.code == "CONVERSATION_EXPIRED":
+            # No turn was started, so nothing is charged for it.
+            self._give_back(ticket)
+            if isinstance(exc, ConversationError) and exc.code == "CONVERSATION_EXPIRED":
+                with self._lock:
                     self._drop(identifier)
-            refund = getattr(self.daily, "refund", None)
-            if refund is not None:
-                refund()
             raise
         with self._lock:
             self._running.pop(reservation, None)
@@ -568,9 +655,13 @@ class MessageBody(BaseModel):
     choice: int | None = Field(default=None, ge=1, le=chat_contract.OPTION_LIMIT, strict=True)
 
 
-def build_chat_router(chat: PublicChat | None, enabled: Any) -> APIRouter:
-    """Routes under /api/site/chat. ``enabled()`` reflects the dashboard's chat switch."""
+def build_chat_router(chat: PublicChat | None, enabled: Any,
+                      media_enabled: Any = lambda: False) -> APIRouter:
+    """Routes under /api/site/chat. ``enabled()`` reflects the dashboard's chat switch,
+    ``media_enabled()`` its photos-and-voice switch."""
     router = APIRouter(prefix="/api/site/chat", include_in_schema=False)
+    # Readings wait on models; they never take the threads the other requests run on.
+    readings = anyio.CapacityLimiter(4)
 
     def service() -> PublicChat:
         if chat is None or not enabled():
@@ -589,6 +680,25 @@ def build_chat_router(chat: PublicChat | None, enabled: Any) -> APIRouter:
                 request: Request) -> dict:
         return service().submit(address(request), conversation_id, payload.message,
                                 payload.language, payload.choice)
+
+    @router.post("/conversations/{conversation_id}/media", status_code=202)
+    async def media(conversation_id: ConversationId, request: Request,
+                    language: Literal["ka", "en", "auto"] = "auto") -> dict:
+        def ready() -> PublicChat:
+            chat = service()
+            if not media_enabled():
+                raise ConversationError("MEDIA_DISABLED", 503)
+            return chat
+
+        # nginx waits 30 seconds: the time spent queuing for a reading slot counts too.
+        deadline = time.monotonic() + media_reader.SECONDS
+        # The switches may be reloaded from the database: not on the event loop.
+        chat = await anyio.to_thread.run_sync(ready)
+        # The guard has capped the size; media_reader checks what the bytes are.
+        data = await request.body()
+        return await anyio.to_thread.run_sync(
+            partial(chat.media, address(request), conversation_id, data, language, deadline),
+            limiter=readings)
 
     @router.get("/conversations/{conversation_id}/turns/{turn_id}")
     def turn(conversation_id: ConversationId, turn_id: TurnId,

@@ -37,6 +37,10 @@ const PAGE = {
   'chat.car': 'Your car',
   'chat.car_change': 'Change',
   'chat.jump': 'New reply',
+  'chat.photo': 'Send a photo',
+  'chat.mic': 'Record a voice message',
+  'chat.media_note': 'We do not keep the file.',
+  'chat.privacy': 'Privacy',
   'nav.call': 'Call',
 };
 
@@ -93,6 +97,15 @@ const NEW_STRINGS = {
   'fit.spec': 'Chosen by specification',
   'avail.soon': 'At the warehouse, 1-2 hours',
   'avail.unknown': 'Ask the shop',
+  'chat.photo_sent': 'Photo',
+  'chat.voice_sent': 'Voice message',
+  'chat.recording': 'Recording: {seconds} s',
+  'chat.mic_stop': 'Stop and send',
+  'chat.media_reading': 'Reading...',
+  'chat.unreadable': 'I could not make that out. Please type it.',
+  'chat.mic_denied': 'No microphone access.',
+  'chat.media_limit': 'No more files today.',
+  'chat.photo_failed': 'The photo could not be opened.',
 };
 const GREETING = 'Tell me your car and the part you need. A VIN works best.';
 const PHONE = '+995322123456';
@@ -535,7 +548,44 @@ window.setTimeout = (run, ms = 0) => {
 };
 window.clearTimeout = (id) => timers.delete(id);
 window.history = { pushed: 0, backs: 0, pushState() { this.pushed += 1; }, back() { this.backs += 1; } };
-window.navigator = { onLine: true };
+// A browser that can record (WebM) and draw photos on a canvas.
+class FakeRecorder extends Target {
+  static isTypeSupported(type) {
+    return type.startsWith('audio/webm');
+  }
+
+  constructor(stream, options) {
+    super();
+    this.mimeType = options.mimeType;
+    this.state = 'inactive';
+  }
+
+  start() {
+    this.state = 'recording';
+  }
+
+  stop() {
+    this.state = 'inactive';
+    const data = new FakeEvent('dataavailable');
+    data.data = new Blob(['voice'], { type: this.mimeType });
+    this.dispatchEvent(data);
+    this.dispatchEvent(new FakeEvent('stop'));
+  }
+}
+const tracks = [];
+window.navigator = {
+  onLine: true,
+  mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => tracks.push(1) }] }) },
+};
+window.MediaRecorder = FakeRecorder;
+window.Blob = Blob;
+window.setInterval = () => 0;
+window.clearInterval = () => {};
+window.createImageBitmap = async () => ({ width: 4000, height: 3000, close() {} });
+Element.prototype.getContext = () => ({ drawImage() {} });
+Element.prototype.toBlob = function toBlob(done, type) {
+  done(new Blob(['jpeg'], { type }));
+};
 window.visualViewport = Object.assign(new Target(), { height: 800, offsetTop: 0, scale: 1 });
 
 // -------------------------------------------------------------- the server
@@ -583,7 +633,11 @@ function answer(call) {
 globalThis.window = window;
 globalThis.document = document;
 globalThis.fetch = async (url, options = {}) => {
-  const call = { url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : undefined };
+  // A photo or a voice message goes as it is; everything else is JSON.
+  const call = {
+    url, method: options.method || 'GET',
+    body: typeof options.body === 'string' ? JSON.parse(options.body) : options.body,
+  };
   calls.push(call);
   const { status, body } = answer(call);
   return {
@@ -1773,6 +1827,93 @@ await test('the composer counts only near the limit and sends only when there is
   assert.equal(input.value, 'and the rear ones', 'what was typed meanwhile is kept');
   await tick(150);
   assert.equal(sendButton.disabled, false, 'and can be sent once the reply is in');
+});
+
+// ------------------------------------------------------------- photos and voice
+
+const mediaPosts = () => calls.filter((call) => call.method === 'POST' && call.url.endsWith('/media'));
+const choose = async () => {
+  const picker = form.querySelector('input');
+  picker.files = [{ name: 'part.jpg' }];
+  picker.dispatchEvent(new FakeEvent('change'));
+  for (let step = 0; step < 5; step += 1) await tick(0);
+};
+
+await test('a photo is made small, sent as a file and answered like a message', async () => {
+  server.replies = [reply({ answer: 'These pads fit.' })];
+  await choose();
+  const [sent] = mediaPosts();
+  assert.equal(sent.url, `${BASE}/conversation-1/media`);
+  assert.equal(sent.body.type, 'image/jpeg');
+  assert.equal(messages('user').at(-1).querySelector('p').textContent, 'Photo');
+  assert.equal(newest().querySelector('p').textContent, 'These pads fit.');
+});
+
+await test('a voice message is recorded, sent, and shows what was heard', async () => {
+  const mic = dialog.querySelector('[data-chat-mic]');
+  assert.equal(mic.hidden, false);
+  server.refuse = (call) => (call.url.endsWith('/media')
+    ? { status: 202, body: { turn_id: 'turn-9', status: 'RUNNING', language: 'en', shown: 'front pads' } }
+    : null);
+  server.replies = [reply({ answer: 'Which car?' })];
+  mic.click();
+  await tick(0);
+  assert.equal(mic.getAttribute('aria-label'), 'Stop and send');
+  assert.equal(sendButton.disabled, true);
+  mic.click();
+  for (let step = 0; step < 5; step += 1) await tick(0);
+  assert.equal(mediaPosts()[0].body.type, 'audio/webm');
+  assert.ok(tracks.length > 0, 'the microphone is released');
+  assert.equal(messages('user').at(-1).querySelector('p').textContent, '🎤 front pads');
+  assert.equal(newest().querySelector('p').textContent, 'Which car?');
+});
+
+await test('a file that cannot be read asks for words and starts no turn', async () => {
+  server.refuse = (call) => (call.url.endsWith('/media') ? { status: 202, body: { unreadable: true } } : null);
+  await choose();
+  assert.equal(newest().querySelector('p').textContent, 'I could not make that out. Please type it.');
+  assert.equal(calls.filter((call) => call.url.includes('/turns/')).length, 0);
+  assert.equal(sendButton.disabled, true, 'nothing typed yet');
+});
+
+await test('a microphone allowed after the chat was closed is released, not recorded', async () => {
+  const mic = dialog.querySelector('[data-chat-mic]');
+  const released = tracks.length;
+  mic.click();
+  chat.close(); // while the browser is still asking
+  for (let step = 0; step < 5; step += 1) await tick(0);
+  assert.equal(tracks.length, released + 1);
+  assert.notEqual(mic.getAttribute('aria-label'), 'Stop and send');
+  assert.equal(mediaPosts().length, 0);
+});
+
+await test('a tapped answer waits while a voice message is being recorded', async () => {
+  const mic = dialog.querySelector('[data-chat-mic]');
+  const starter = log.querySelector('.starter');
+  mic.click();
+  await tick(0);
+  await tap(starter);
+  assert.equal(posted().length, 0, 'nothing is sent over the recording');
+  server.replies = [reply({ answer: 'Heard.' })];
+  mic.click();
+  for (let step = 0; step < 5; step += 1) await tick(0);
+  assert.equal(mediaPosts().length, 1, 'and the recording is not lost');
+});
+
+await test('a photo still being shrunk does not land in a new chat', async () => {
+  const shrink = window.createImageBitmap;
+  let finish;
+  window.createImageBitmap = () => new Promise((done) => { finish = done; });
+  try {
+    await choose();
+    assert.equal(sendButton.disabled, true, 'words wait for the photo');
+    dialog.querySelector('[data-chat-new]').click();
+    finish({ width: 100, height: 100, close() {} });
+    for (let step = 0; step < 5; step += 1) await tick(0);
+    assert.equal(mediaPosts().length, 0);
+  } finally {
+    window.createImageBitmap = shrink;
+  }
 });
 
 // -----------------------------------------------------------------------------

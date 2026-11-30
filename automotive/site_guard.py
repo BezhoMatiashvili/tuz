@@ -34,6 +34,8 @@ CACHE = {"immutable": "public, max-age=31536000, immutable", "revalidate": "no-c
 LIMITS = {
     "page": (60, 120), "asset": (600, 2400), "site_api": (30, 60), "vin": (4, 6),
     "chat_create": (4, 6), "chat_message": (4, 6), "chat_poll": (120, 300),
+    # A photo or voice message, each one a paid reading.
+    "chat_media": (3, 4),
     "login": (5, 5), "auth": (20, 30), "admin": (120, 300),
     # Signed-in staff tools poll chat turns; the legacy limiter still applies inside.
     "staff": (300, 1200),
@@ -48,7 +50,7 @@ LIMITS = {
 # addresses could empty it and so keep everyone from signing in or opening a chat. What
 # these calls cost is bounded by the day budgets and the hashing and turn slots instead.
 WIDE = 4
-WIDE_CATEGORIES = frozenset({"login", "chat_create", "chat_message", "vin"})
+WIDE_CATEGORIES = frozenset({"login", "chat_create", "chat_message", "chat_media", "vin"})
 # Look-ups of cookies never seen valid that may run at once. They share the worker threads
 # with every page, so a slow database must not let them take those.
 LOOKUPS = 4
@@ -190,6 +192,9 @@ def rule_for(path: str, method: str, staff_auth: bool) -> Rule:
     if path.startswith("/api/site/"):
         category = "site_api"
         if path.startswith("/api/site/chat/"):
+            if method == "POST" and path.endswith("/media"):
+                # A downscaled photo or a minute of voice; nginx refuses more than 2 MB.
+                return Rule("chat_media", guarded=True, body_cap=1_900_000)
             if method == "GET" and "/turns/" in path:
                 category = "chat_poll"
             elif method == "POST":
@@ -402,7 +407,8 @@ class SiteGuard:
         out.setdefault("x-content-type-options", "nosniff")
         out.setdefault("referrer-policy", "no-referrer")
         out.setdefault("cache-control", "no-store")
-        out["permissions-policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
+        # The chat's voice button records on this site only.
+        out["permissions-policy"] = "camera=(), microphone=(self), geolocation=(), payment=()"
         out["cross-origin-opener-policy"] = "same-origin"
         if secure:
             out["strict-transport-security"] = "max-age=31536000"

@@ -2613,6 +2613,55 @@ main:focus {
   opacity: 0.5;
 }
 
+/* Photo and voice buttons either side of the field, when the owner switches them on. */
+.chat__row--media {
+  display: flex;
+  gap: 6px;
+}
+
+.chat__row--media .chat__input {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat__tool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 52px;
+  padding: 0;
+  border: 1px solid var(--paper-500);
+  background: transparent;
+  color: var(--paper-300);
+}
+
+.chat__tool[hidden] {
+  display: none;
+}
+
+.chat__tool[data-recording] {
+  border-color: var(--signal-error);
+  background: var(--signal-error);
+  color: var(--ink-950);
+}
+
+.chat__tool[disabled] {
+  opacity: 0.5;
+}
+
+.chat__row--media .chat__send {
+  flex: none;
+  width: 48px;
+}
+
+.chat__note {
+  margin-top: 6px;
+  color: var(--paper-500);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
 /* Phones: a full-height sheet that rises from the bottom and leaves the same way. Its
    height follows the visual viewport (set by the script) so the composer stays above the
    on-screen keyboard. */

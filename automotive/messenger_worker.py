@@ -57,6 +57,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg import sql
 
+from automotive import media_text
 from automotive.live_alerts import TurnAlerts
 from automotive.live_store import LiveStore
 from automotive.messenger_events import (
@@ -68,6 +69,8 @@ from automotive.messenger_events import (
     Postback,
     Referral,
     ReferralEvent,
+    media_links,
+    message_key,
     parse,
 )
 from automotive.messenger_render import (
@@ -88,6 +91,7 @@ from automotive.messenger_render import (
     render,
     split_text,
     text_language,
+    unreadable_text,
 )
 from automotive.meta_config import MetaConfigError, MetaSettings
 from automotive.meta_connect import ConnectError, check, ensure_subscribed, sync_names
@@ -130,6 +134,14 @@ STALE_REPLY_SECONDS = 900
 RECOVERY_LIMIT = 200
 CACHE_SECONDS = 10.0
 TEXT_LIMIT = 4000  # what the engine reads of one turn's text (messenger_engine.MESSAGE_LIMIT)
+# What the assistant reads of one message: readings of files are shortened to fit, typed words
+# are not.
+ASSISTANT_LIMIT = 2000
+# Photos and voice messages read for one burst, and in one day of this process.
+MEDIA_PER_BURST = 3
+MEDIA_PER_DAY = 150
+# One customer's share of it: files alone never reach the engine, so no turn cap counts them.
+MEDIA_PER_CUSTOMER_DAY = 20
 # The worker's own part of a chat's engine_state: the options and the parts view of its last
 # reply. ``messenger_engine.clean_state`` drops unknown keys, so the engine never sees it.
 # The alarms of a turn the staff must follow up (live_alerts.turn_alerts' reasons); only a
@@ -388,12 +400,28 @@ def _body(row: Mapping[str, Any]) -> str:
     return str(row.get("body") or "").strip()
 
 
-def _kind(rows: Sequence[Mapping[str, Any]], channel: Mapping[str, Any]) -> str:
+def _unread(row: Mapping[str, Any]) -> list[int]:
+    """The positions of a row's photos and voice messages that no turn has read."""
+    return [position for position, item in enumerate(row.get("attachments") or [])
+            if isinstance(item, Mapping) and item.get("type") in ("image", "audio")
+            and not item.get("read")]
+
+
+def _unreadable(row: Mapping[str, Any]) -> bool:
+    return any(isinstance(item, Mapping) and item.get("read") == "failed"
+               for item in row.get("attachments") or [])
+
+
+def _kind(rows: Sequence[Mapping[str, Any]], channel: Mapping[str, Any],
+          reads_files: bool = False) -> str:
     """'media' when no message of the burst has words (photos, voice notes, stickers), 'more'
     when it is only taps on our own "more" button and the parts view is still kept, else
-    'turn'."""
+    'turn'. With ``reads_files``, a photo or voice message still to be read makes a turn."""
     if all(not _body(row) and not row.get("quick_reply") for row in rows):
-        return "media"
+        # A file that failed counts too: its burst may come back after a restart or a
+        # newer sticker, and is still owed "write it", not "we only read text".
+        if not (reads_files and any(_unread(row) or _unreadable(row) for row in rows)):
+            return "media"
     view, offset = channel.get("view"), channel.get("offset")
     if (isinstance(view, Mapping) and isinstance(offset, int) and not isinstance(offset, bool)
             and offset > 0 and all(row.get("quick_reply") == MORE_PAYLOAD for row in rows)):
@@ -403,8 +431,10 @@ def _kind(rows: Sequence[Mapping[str, Any]], channel: Mapping[str, Any]) -> str:
 
 def _joined(rows: Sequence[Mapping[str, Any]]) -> str:
     """The burst's words for the engine, one message per line, oldest first. The engine reads
-    4,000 characters, so a long backlog loses its oldest messages, never the newest."""
-    texts = [text for text in (_body(row) for row in rows) if text]
+    4,000 characters, so a long backlog loses its oldest messages, never the newest. A file
+    that could not be read is marked, so that the assistant asks for it in words."""
+    texts = [text for row in rows if (text := "\n".join(filter(None, (
+        _body(row), media_text.UNREAD if _unreadable(row) else ""))))]
     kept: list[str] = []
     size = 0
     for text in reversed(texts):
@@ -552,7 +582,7 @@ class MessengerWorker:
                  cost: Callable[[Mapping[str, Any]], float | None] | None = None,
                  jobs: Mapping[str, Callable[[MetaContext], Any]] | None = None,
                  record_shop_reply: Callable[..., dict] | None = None,
-                 live: Any = None) -> None:
+                 live: Any = None, media: Any = None) -> None:
         settings = ctx.settings
         self.ctx = ctx
         self.store = ctx.store
@@ -573,6 +603,10 @@ class MessengerWorker:
         self.poll_seconds = float(poll_seconds)
         self.ignore_app_ids = tuple(str(app) for app in ignore_app_ids if str(app))
         self.cost = cost or usage_cost
+        # media_reader.MediaReader, or None: photos and voice messages are then not read.
+        self.media = media
+        self._media_lock = threading.Lock()
+        self._media_used: tuple[str, int, dict[str, int]] = ("", 0, {})
         self.job_targets = dict(jobs or {})
         self._record_shop_reply = record_shop_reply
         # Guards the chat records; notified whenever one changes, so the scheduler wakes.
@@ -635,8 +669,10 @@ class MessengerWorker:
         if page_id != event.page_id:
             return "other_page"
         if isinstance(event, CustomerMessage):
+            # A sticker (the "like" among them) arrives as a picture; it is never read.
+            attachments = ({"type": "sticker"},) if event.sticker else event.attachments
             return self._customer(event.psid, event.page_id, event.mid, event.text,
-                                  event.attachments, event.quick_reply or "", event.referral,
+                                  attachments, event.quick_reply or "", event.referral,
                                   event.sent_at, event.standby)
         if isinstance(event, Postback):
             # A tap on a button: its title is what the customer "said". Meta may leave out the
@@ -661,6 +697,7 @@ class MessengerWorker:
     def _customer(self, psid: str, page_id: str, mid: str, text: str, attachments: Sequence[Any],
                   quick_reply: str, referral: Referral | None, sent_at: datetime,
                   standby: bool) -> str:
+        text = media_text.typed(text)
         if self.store.deleted_after(psid, sent_at):
             # A late copy (the worker was stopped, or Meta retried) of a message sent before
             # staff deleted this customer's data: nothing is stored or answered, and the chat
@@ -1073,7 +1110,7 @@ class MessengerWorker:
         if not rows:
             return "nothing"
         state, channel = _split_state(thread.get("engine_state"))
-        kind = _kind(rows, channel)
+        kind = _kind(rows, channel, self._media_on())
         newest = rows[-1]
         burst = _Burst(psid=psid, page_id=page_id, rows=tuple(rows), newest_mid=newest["mid"],
                        newest_sent_at=newest["sent_at"], kind=kind,
@@ -1212,6 +1249,51 @@ class MessengerWorker:
                     reply.engine_status or "-")
         return reply.status
 
+    def _media_on(self) -> bool:
+        """Photos and voice messages are read: a reader is there and the owner switched it on."""
+        enabled = getattr(self.engine, "media_enabled", None)
+        return self.media is not None and callable(enabled) and bool(enabled())
+
+    def _media_allowed(self, psid: str, wanted: int) -> int:
+        """How many of ``wanted`` files of this customer may be read today (Tbilisi),
+        counting them."""
+        day = self.ctx.now().astimezone(TBILISI).date().isoformat()
+        with self._media_lock:
+            last, used, each = self._media_used
+            if last != day:
+                used, each = 0, {}
+            mine = each.get(psid, 0)
+            allowed = max(0, min(wanted, MEDIA_PER_DAY - used, MEDIA_PER_CUSTOMER_DAY - mine))
+            self._media_used = (day, used + allowed, {**each, psid: mine + allowed})
+        return allowed
+
+    def _read_media(self, psid: str,
+                    rows: Sequence[Mapping[str, Any]]) -> tuple[list[dict], float]:
+        """Read the burst's photos and voice messages that no turn has read yet and keep what
+        they say on their rows before the engine runs, so that a superseded turn never pays
+        for them again. The rows as they are now, and what the reading cost."""
+        waiting = [(index, row, _unread(row)) for index, row in enumerate(rows) if _unread(row)]
+        links: list[tuple[int, str]] = []
+        for index, row, positions in waiting:
+            # The links are only in the webhook item the message came in.
+            found = media_links(self.store.inbox_payload(message_key(row["mid"])))
+            links.extend((index, url) for url in found[:len(positions)])
+        links = links[:self._media_allowed(psid, min(len(links), MEDIA_PER_BURST))]
+        readings = self.media.read_all([url for _, url in links])
+        updated = [dict(row) for row in rows]
+        for index, row, positions in waiting:
+            read = [reading for (at, _), reading in zip(links, readings, strict=True)
+                    if at == index]
+            text = "\n".join(reading.text for reading in read if reading.text)
+            attachments = [dict(item) for item in row.get("attachments") or []]
+            for order, position in enumerate(positions):
+                done = order < len(read) and bool(read[order].text)
+                attachments[position]["read"] = "done" if done else "failed"
+            self.store.set_reading(row["mid"], text, attachments)
+            updated[index].update(body="\n".join(filter(None, (_body(row), text))),
+                                  attachments=attachments)
+        return updated, sum(reading.cost_usd for reading in readings)
+
     def _answer_media(self, burst: _Burst, reply_id: int, reply: _Reply, state: dict,
                       channel: dict) -> tuple[dict, dict] | None:
         """Photos, voice notes and stickers alone: ask for the car, VIN or part in words."""
@@ -1260,17 +1342,32 @@ class MessengerWorker:
             return None
         if self._typing(burst, choice, reply):
             return None
-        newest = burst.rows[-1]
-        number = parse_choice(newest.get("body"), newest.get("quick_reply"),
-                              channel.get("options") or [], bool(channel.get("numbered")))
         done = threading.Event()
         threading.Thread(target=self._keep_typing, args=(burst, choice, done),
                          name="messenger-typing", daemon=True).start()
+        result, media_cost = None, 0.0
         try:
-            result = self.engine.respond(state or None, _joined(burst.rows), choice=number,
-                                         cancel=self._cancel_event(psid))
+            rows = burst.rows
+            if self._media_on() and any(_unread(row) for row in rows):
+                rows, media_cost = self._read_media(burst.psid, rows)
+                burst = replace(burst, rows=tuple(rows))
+            if any(_body(row) or row.get("quick_reply") for row in rows):
+                newest = rows[-1]
+                number = parse_choice(
+                    media_text.own_words(newest.get("body") or ""), newest.get("quick_reply"),
+                    channel.get("options") or [], bool(channel.get("numbered")))
+                words = media_text.fit(_joined(rows), ASSISTANT_LIMIT)
+                result = self.engine.respond(state or None, words, choice=number,
+                                             cancel=self._cancel_event(psid))
         finally:
             done.set()
+        if result is None:  # only files, and none of them could be read
+            reply.cost_usd = media_cost or None
+            messages = _text_messages(unreadable_text(_language(state)),
+                                      self._apology(burst, _language(state)))
+            if self._deliver(burst, messages, reply_id, reply, done="sent"):
+                return state, {}
+            return None
         alerts = getattr(result, "alerts", None) or TurnAlerts()
         # A hand-over's alarms are on record before its words are sent: the switch below and a
         # staff member's attention depend on it.
@@ -1280,6 +1377,8 @@ class MessengerWorker:
             LOGGER.info("messenger_handoff recorded=%s", recorded)
         try:
             saving = self._reply_turn(burst, reply_id, reply, channel, settings, choice, result)
+            if media_cost:
+                reply.cost_usd = (reply.cost_usd or 0.0) + media_cost
             # A person is needed: the staff take the chat over once the customer has read so, and
             # the bot stays out of it until one of them switches it on again. Only when their
             # alarm is on record. A part the shop could not offer only alarms them: the
@@ -2116,7 +2215,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         print(f"Messenger worker not started: the engine could not be built "
               f"({_error_code(error)})", file=sys.stderr)
         return 1
-    worker = MessengerWorker(ctx, engine, cost=estimated_cost(_model_name(engine)))
+    from automotive.config import Settings
+    from automotive.media_reader import MediaReader
+
+    key = Settings.from_env().openrouter_api_key
+    worker = MessengerWorker(ctx, engine, cost=estimated_cost(_model_name(engine)),
+                             media=MediaReader(key) if key else None)
     LOGGER.info(
         "messenger_worker_starting app_id=%s graph=%s page_pin=%s public_url=%s data_dir=%s "
         "quiet_s=%s max_wait_s=%s turns=%d typing_s=%s send_timeout_s=%s inbox=listen+poll_%ss "

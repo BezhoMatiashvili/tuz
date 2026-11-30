@@ -39,7 +39,7 @@ import psycopg
 from automotive import assistant_followup as followup
 from automotive import assistant_oil_intake as oil_intake
 from automotive import assistant_prompt as prompt
-from automotive import prompt_library, shop_hours, stock
+from automotive import media_text, prompt_library, shop_hours, stock
 from automotive.assistant_oil_quote import (
     is_engine_oil,
     is_oil,
@@ -419,7 +419,11 @@ class AssistantTurn:
         found = VIN_PATTERN.search(message)
         self.vin = found.group().upper() if found else (vin or None)
         self.message = self.redact(message)[:MESSAGE_LIMIT]
-        self.script = written_in(self.message)
+        # What facts may be taken from (media_text): a photo shows no car or amount of the
+        # customer's, and a document is not something they said.
+        self.own = media_text.own_words(self.message)
+        self.spoken = media_text.own_words(self.message, documents=False)
+        self.script = written_in(self.spoken)
         state = dialogue or {}
         # A VIN that stood in a message is the customer's car. One that only the staff
         # form's VIN field holds is sent with every message, wanted or left over: it
@@ -444,10 +448,10 @@ class AssistantTurn:
         oil_context = bool(saved.get("oil_grade") or saved.get("oil_product")
                            or (self.question and re.search(
                                r"ზეთ|\boils?\b|масл", self.question["text"], re.IGNORECASE)))
-        self.oil_message = followup.normalize_oil_shorthand(self.message, oil_context=oil_context)
+        self.oil_message = followup.normalize_oil_shorthand(self.own, oil_context=oil_context)
         previous = saved.get("vehicle") or self.memory.get("vin_facts")
         previous = previous if isinstance(previous, dict) else {}
-        stated = followup.stated_vehicle(self.message)
+        stated = followup.stated_vehicle(self.own)
         # Only another make is another car to the code: its reader takes words of a part for a
         # model ("Toyota zeti"). Another year or model is the model's to read.
         changed = followup.conflicts(previous, stated, ("make",))
@@ -1082,13 +1086,13 @@ class AssistantTurn:
         # Only a code the customer labels as one. What an answer to an engine question means is
         # the model's to read: a tapped 5W-30 under "which engine oil" is no engine. Saying the
         # engine was replaced also gives the installed engine's details.
-        replacement = followup.engine_replaced(self.message)
-        engine = followup.stated_engine(self.message, stated or previous, replaced=replacement)
+        replacement = followup.engine_replaced(self.own)
+        engine = followup.stated_engine(self.own, stated or previous, replaced=replacement)
         choices = self.memory.get("engine_choices")
         if engine_asked and not reset and isinstance(choices, dict):
             options = self.question["options"]
             label = (options[self.choice - 1]["label"]
-                     if self.choice and 0 < self.choice <= len(options) else self.message.strip())
+                     if self.choice and 0 < self.choice <= len(options) else self.own.strip())
             chosen = _text(choices.get(label), 160)
             if chosen:
                 engine.setdefault("trim", chosen)
@@ -1118,18 +1122,18 @@ class AssistantTurn:
             context.pop("oil_engine", None)  # the engine that was looked up is gone
         # The answer to the model's own question about a detail a reviewed oil depends on.
         if self.question and re.search(r"dpf|დპფ", self.question["text"], re.IGNORECASE):
-            answer = self.message.strip().casefold()
+            answer = self.own.strip().casefold()
             if answer in {"with dpf", "dpf აქვს", "с dpf", "yes", "კი", "да"}:
                 vehicle["dpf"] = True
             elif answer in {"no dpf", "dpf არ აქვს", "без dpf", "no", "არა", "нет"}:
                 vehicle["dpf"] = False
-        if market := followup.stated_market(self.message):
+        if market := followup.stated_market(self.own):
             vehicle["market"] = market
         if grade and grade != context.get("oil_grade"):
             context.pop("oil_product", None)
             context.pop("oil_litres", None)
             context["oil_grade"] = grade
-        if litres := followup.oil_litres(self.message, grade):
+        if litres := followup.oil_litres(self.spoken, grade):
             context["oil_litres"] = litres
         context["vehicle"] = vehicle
         if overrides:
@@ -1184,15 +1188,15 @@ class AssistantTurn:
             vehicle = self.followup["vehicle"] = {**vehicle, **self.facts, **overrides}
         self.toolbox.followup_vehicle = vehicle
         oil_grades = (followup.oil_grades(self.oil_message)
-                      if self.oil_message != self.message else ())
+                      if self.oil_message != self.own else ())
         self.toolbox.requested_oil_grades = oil_grades
-        self.toolbox.customer_message = self.message
+        self.toolbox.customer_message = self.own
         self.toolbox.customer_vehicle_text = "\n".join([
-            self.message,
+            self.own,
             # A tap may send only a number: the tapped answer is the customer's own words.
             *(str((tapped or {}).get(key) or "") for key in ("label", "meaning")),
-            *(_text(turn.get("user")) for turn in self.memory.get("transcript") or []
-              if isinstance(turn, dict)),
+            *(media_text.own_words(_text(turn.get("user")))
+              for turn in self.memory.get("transcript") or [] if isinstance(turn, dict)),
         ])
         # What the staff page's form holds, the fields its VIN already settles left out.
         staff_form: dict = {}
@@ -1211,7 +1215,7 @@ class AssistantTurn:
         self.toolbox.engine_asked_car = focus.pop("engine_asked", "")
         self.toolbox.oil_engine = focus.pop("oil_engine", None)
         product_id = focus.pop("oil_product", None)
-        if (product_id and followup.refers_to_oil(self.message)
+        if (product_id and followup.refers_to_oil(self.own)
                 and self.toolbox.index.row(product_id) is not None):
             known.insert(0, product_id)
             focus["previous_oil"] = self.toolbox.handle(product_id)
@@ -1222,7 +1226,12 @@ class AssistantTurn:
         # After a question of the model's: what its searches returned, so that the answer
         # is judged on every candidate and not only on the rows its notes happened to name.
         known.extend(self.memory.get("seen") or [])
+        chat_text = "\n".join([self.message, *self.unanswered, *(
+            str(turn.get("user") or "") for turn in self.memory.get("transcript") or []
+            if isinstance(turn, dict))])
+        read = media_text.has_reading(chat_text) or media_text.UNREAD in chat_text
         return prompt.turn_context(
+            readings=prompt.READINGS_NOTE if read else "",
             message=self.message, audience=self.audience, language=self.replied_in,
             sources=self.toolbox.sources(), reply_language=self.script,
             limits={"model_requests": self.max_requests, "tool_calls": self.max_tools},
@@ -1234,8 +1243,8 @@ class AssistantTurn:
             tapped=tapped, suggestions=_brief(self._suggestions()), vin=vin,
             staff_form=staff_form, phone=_text(self.memory.get("phone"), 10),
             typed_numbers=self.toolbox.typed_numbers(
-                typed_tokens(self.message),
-                codes_in_text(self.message.replace("[VIN]", " "), limit=8)),
+                typed_tokens(self.spoken),
+                codes_in_text(self.spoken.replace("[VIN]", " "), limit=8)),
             earlier_typed_numbers=self._earlier_numbers(),
             stock_note=self._stock_note(),
             shop_closed=self._shop_closed(),
@@ -1275,10 +1284,11 @@ class AssistantTurn:
     def _earlier_numbers(self) -> dict | None:
         """The rows of part numbers the customer typed in earlier messages of this chat: in a
         chat the shop's staff answered by hand, no turn of the engine looked them up."""
-        earlier = " ".join(str(turn.get("user") or "") for turn in
-                           (self.memory.get("transcript") or [])[-TRANSCRIPT_TURNS:]
-                           if isinstance(turn, dict)).replace("[VIN]", " ")
-        now = set(typed_tokens(self.message))
+        earlier = " ".join(
+            media_text.own_words(str(turn.get("user") or ""), documents=False)
+            for turn in (self.memory.get("transcript") or [])[-TRANSCRIPT_TURNS:]
+            if isinstance(turn, dict)).replace("[VIN]", " ")
+        now = set(typed_tokens(self.spoken))
         tokens = [token for token in typed_tokens(earlier) if token not in now]
         return self.toolbox.typed_numbers(tokens, [], quiet=True) if tokens else None
 
@@ -1565,9 +1575,12 @@ class AssistantTurn:
             return none
         if self.audience != "public":
             return none
-        said = [self.message, *self.unanswered, *(
-            turn.get("user") for turn in self.memory.get("transcript") or []
-            if isinstance(turn, dict))]
+        # A phone number counts only as typed: one misheard or read off a box would ring a
+        # stranger.
+        said = [media_text.own_words(str(text or ""), documents=False, voice=False)
+                for text in (self.message, *self.unanswered, *(
+                    turn.get("user") for turn in self.memory.get("transcript") or []
+                    if isinstance(turn, dict)))]
         missing = value.get("missing")
         names = [_text(name, STAFF_WORD_LIMIT)
                  for name in (missing if isinstance(missing, list) else [])]
@@ -1831,9 +1844,11 @@ class AssistantTurn:
             return ""
         if litres == 0 and oil["fitment_status"] == "VERIFIED":
             litres = self.toolbox.oil_capacities.get(oil["product"]["source_product_id"])
-        elif litres not in requested_litres("\n".join([self.message, *self.unanswered, *(
-                str(turn.get("user") or "") for turn in self.memory.get("transcript") or []
-                if isinstance(turn, dict))])):
+        elif litres not in requested_litres("\n".join(
+                media_text.own_words(str(text or ""), documents=False)
+                for text in (self.message, *self.unanswered, *(
+                    turn.get("user") for turn in self.memory.get("transcript") or []
+                    if isinstance(turn, dict))))):
             return ""  # a quantity the customer never named
         if litres is None or not 0 < litres <= 100:
             return ""
@@ -2032,7 +2047,9 @@ class AssistantTurn:
                          "request until the account is put right", status)
         texts = texts or (NOT_CONFIGURED if status == "NOT_CONFIGURED"
                           else UNAVAILABLE if account else FAILED)
-        retry = [] if status == "NOT_CONFIGURED" or account else [
+        # A file's reading never goes to the browser to come back as typed words.
+        read = media_text.has_reading(self.message) or media_text.UNREAD in self.message
+        retry = [] if status == "NOT_CONFIGURED" or account or read else [
             {"label": RETRY[language], "meaning": "The customer sends the last message again.",
              "value": self.message}]
         return self._respond({

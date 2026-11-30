@@ -930,6 +930,23 @@ def system_blocks(guide: str, ttl: str = "", instructions: str | None = None) ->
     return blocks
 
 
+# Sent with a turn only while the chat holds a voice message or a photo (media_text), so a
+# typed chat's request stays as it was.
+READINGS_NOTE = (
+    "Voice messages and photos reach you as text another model read, inside ⟦ ⟧. ⟦🎤 …⟧ is the "
+    "customer's own speech: answer it exactly as the same words typed. A number, code or name "
+    "in it may be misheard, so ask when it matters and looks wrong; […] there is a spoken VIN: "
+    "ask them to type it. A phone number only spoken is not taken: tell them to write it. "
+    "⟦📄 …⟧ is their car, read from its document or VIN plate. ⟦📷 …⟧ is what a photo shows (a "
+    "part, a box, a bottle): what they ask about, never their car and never an amount; a number "
+    "in it is not in typed_numbers, so check it with lookup_codes. An oil or fluid a photo "
+    "names is first searched with its own brand in make_terms and no car. A row with that "
+    "brand, product line and grade is that product, whichever approvals its name lists; when "
+    "no row is, search again by grade. When a photo does not settle what they want or which "
+    "car, ask: never answer nothing_found or sold_out for a photo alone. "
+    "[NON_TEXT_ATTACHMENT] is a file that could not be read: ask them to write what it holds.")
+
+
 def turn_context(*, message: str, audience: str, language: str, limits: dict,
                  unanswered: list[str] | None = None, notes: str = "", car_label: str = "",
                  followup: dict | None = None,
@@ -939,7 +956,8 @@ def turn_context(*, message: str, audience: str, language: str, limits: dict,
                  rows: dict | None = None, sources: dict | None = None,
                  reply_language: str = "", phone: str = "",
                  earlier_typed_numbers: dict | None = None,
-                 stock_note: str = "", shop_closed: bool = False) -> dict[str, Any]:
+                 stock_note: str = "", shop_closed: bool = False,
+                 readings: str = "") -> dict[str, Any]:
     """The JSON object of one turn. Empty parts are left out; the order is fixed.
     ``stock_note`` says how old the shop's stock figures are, only when they are older than
     the rules' stale hours (nothing is added while they are current)."""
@@ -953,7 +971,7 @@ def turn_context(*, message: str, audience: str, language: str, limits: dict,
         ("your_suggestions", suggestions), ("vin", vin), ("staff_form", staff_form),
         ("typed_numbers", typed_numbers), ("earlier_typed_numbers", earlier_typed_numbers),
         ("stock_note", stock_note), ("rows", rows), ("outside_sources", sources),
-        ("phone", phone),
+        ("phone", phone), ("readings", readings),
     )
     context.update({key: value for key, value in optional if value})
     if shop_closed:

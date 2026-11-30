@@ -51,7 +51,9 @@
     "whatsapp-logo",
     "facebook-logo",
     "instagram-logo",
-    "tiktok-logo"
+    "tiktok-logo",
+    "camera",
+    "microphone"
   ],
   "files": [
     {
@@ -66,8 +68,8 @@
     },
     {
       "path": "sprite.svg",
-      "bytes": 18852,
-      "sha256": "9fe1e41e0e71139a0acfe2b8537ef241852b86423b9e3234ff6960a7c7404394"
+      "bytes": 19645,
+      "sha256": "8d92c5e0a6ae357cc74367540b5ab2551b73d1afe13293d586866b0ee4a619e7"
     }
   ]
 }

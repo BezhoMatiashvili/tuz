@@ -27,6 +27,7 @@ from typing import Any
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from automotive import media_text
 from automotive.meta_crypto import PURPOSES, TokenCipher, TokenCipherError
 from automotive.meta_db import MetaDatabase
 
@@ -1026,6 +1027,8 @@ class MetaStore:
                         or not isinstance(when, datetime) or when.tzinfo is None):
                     continue
                 body = str(message.get("body") or "")[:4000]
+                if sender == "customer":
+                    body = media_text.typed(body)
                 row = conn.execute(
                     "INSERT INTO garage.messenger_messages (mid, psid, sender, body, attachments, "
                     "sent_at) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (mid) DO NOTHING "
@@ -1071,6 +1074,28 @@ class MetaStore:
         with self.db.transaction() as conn:
             forgotten = forgotten_since(conn, [f"chat:{psid}"]).get(f"chat:{psid}")
         return forgotten is not None and _sent_at(when) <= forgotten
+
+    def inbox_payload(self, event_key: str) -> dict | None:
+        """The stored webhook item of one event (worker login): the only place a customer's
+        attachment links are, until the purge."""
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT payload FROM garage.meta_inbox WHERE event_key = %s",
+                               (str(event_key),)).fetchone()
+        return row["payload"] if row else None
+
+    def set_reading(self, mid: str, text: str, attachments: Sequence[Mapping]) -> None:
+        """Add what was read from a customer message's photos and voice to its words, and mark
+        each file read (``"read": "done"`` or ``"failed"``), so that it is never read or paid
+        for twice (worker login)."""
+        kept = [{"type": str(item.get("type") or "")[:30],
+                 **({"read": item["read"]} if item.get("read") in ("done", "failed") else {})}
+                for item in attachments][:20]
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE garage.messenger_messages SET body = left(concat_ws(chr(10), "
+                "nullif(body, ''), nullif(%s, '')), 4000), attachments = %s "
+                "WHERE mid = %s AND sender = 'customer'",
+                (str(text or ""), Jsonb(kept), mid))
 
     def known_mids(self, mids: Sequence[str]) -> set[str]:
         """Which of these message ids are stored (both logins): the catch-up's dry run."""

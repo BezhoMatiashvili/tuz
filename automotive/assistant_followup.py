@@ -10,6 +10,7 @@ from typing import Any
 from automotive.assistant_oil_quote import requested_litres
 from automotive.categories import FILTER_WORD, NOT_ENGINE_OIL, category_for_query
 from automotive.dialogue import engine_details, read_vehicle
+from automotive.media_text import own_words
 from automotive.oil_match import normalize_grade
 
 IDENTITY = ("make", "model", "model_year")
@@ -203,6 +204,7 @@ def from_transcript(transcript: Any) -> dict:
     for entry in transcript[-12:] if isinstance(transcript, list) else ():
         if not isinstance(entry, dict) or not isinstance(text := entry.get("user"), str):
             continue
+        spoken, text = own_words(text, documents=False), own_words(text)
         stated = stated_vehicle(text)
         engine = stated_engine(text)
         if conflicts(vehicle, stated):
@@ -216,6 +218,6 @@ def from_transcript(transcript: Any) -> dict:
         if grade := oil_grade(normalized):
             if grade != oil.get("oil_grade"):
                 oil = {"oil_grade": grade}
-            if litres := oil_litres(text, grade):
+            if litres := oil_litres(spoken, grade):
                 oil["oil_litres"] = litres
     return {"vehicle": vehicle, **oil}

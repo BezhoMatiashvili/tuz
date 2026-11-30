@@ -130,6 +130,9 @@ SECTIONS: dict[str, Section] = {
         Field("enabled", "flag", ("ჩატი ჩართულია", "Chat enabled")),
         _i18n("launcher", "ღილაკის ტექსტი", "Launcher label", 32),
         _i18n("greeting", "მისალმება", "Greeting", 200),
+        # Off until the owner switches them on; a stored section without them reads as off.
+        Field("media_messenger", "flag", ("Messenger: ფოტო და ხმა", "Messenger: photos and voice")),
+        Field("media_site", "flag", ("საიტი: ფოტო და ხმა", "Website: photos and voice")),
     )),
 }
 
@@ -208,6 +211,8 @@ DEFAULT_SECTIONS: dict[str, dict] = {
         "launcher": _pair("ჰკითხეთ ასისტენტს", "Ask the assistant"),
         "greeting": _pair("მომწერეთ მანქანა და საჭირო ნაწილი. ყველაზე ზუსტია VIN კოდი.",
                           "Tell me your car and the part you need. A VIN works best."),
+        "media_messenger": False,
+        "media_site": False,
     },
 }
 

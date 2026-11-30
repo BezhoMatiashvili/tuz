@@ -517,8 +517,12 @@ class RuleTests(unittest.TestCase):
             rule = rule_for(path, method, True)
             self.assertEqual((rule.category, rule.session, rule.guarded, rule.body_cap),
                              (category, "none", True, 16_384), path)
+        # A photo or voice message is the one large body of the public API.
+        media = rule_for(conversation + "/media", "POST", True)
+        self.assertEqual((media.category, media.session, media.guarded, media.body_cap),
+                         ("chat_media", "none", True, 1_900_000))
         # The costly categories are the tight ones.
-        for costly in ("vin", "chat_create", "chat_message", "login"):
+        for costly in ("vin", "chat_create", "chat_message", "chat_media", "login"):
             self.assertLessEqual(LIMITS[costly][0], 5)
             self.assertLess(LIMITS[costly][1], LIMITS["site_api"][1])
 

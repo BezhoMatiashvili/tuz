@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event, RLock, Thread
 from typing import Any
 
-from automotive import assistant_followup, dialogue
+from automotive import assistant_followup, dialogue, media_text
 from automotive.chat import VIN_PATTERN, _redact, engine_name
 from automotive.vin import validate_vin
 
@@ -432,7 +432,8 @@ class ConversationStore:
             old_vin, current = conversation["vin"], conversation["vehicle"]
             memory = conversation.get("memory") or {}
             last = (memory.get("followup") or {}).get("vehicle") or memory.get("vin_facts") or {}
-            stated = assistant_followup.stated_vehicle(safe_message) if old_vin else {}
+            stated = (assistant_followup.stated_vehicle(media_text.own_words(safe_message))
+                      if old_vin else {})
             # Another make only: the reader takes words of a part for a model.
             switched_in_message = bool(old_vin and not typed_vin and
                                        assistant_followup.conflicts(last or current, stated,
@@ -665,6 +666,10 @@ class ConversationStore:
         except Exception as error:
             live_warning("live_muted_check_skipped", error)
             return None
+
+    def muted(self, identifier: str) -> bool:
+        """Whether staff switched the assistant off for this visitor (Live chats)."""
+        return self._live_muted(identifier, "auto") is not None
 
     def _known_language(self, identifier: str, language: str) -> str:
         """The language a reply to this visitor is in: the one asked for, else the one their

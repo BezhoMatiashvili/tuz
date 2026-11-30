@@ -21,6 +21,8 @@ module only moves data.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -340,6 +342,32 @@ def _attachments(message: dict) -> tuple[tuple[dict, ...], bool]:
     if message.get("is_unsupported") is True and not found:
         found.append({"type": "unsupported", "has_url": False})
     return tuple(found), sticker
+
+
+def media_links(payload: Any) -> list[str]:
+    """The links of a stored webhook item's photos and voice messages, in order: what
+    ``media_reader`` reads. Stickers, videos, files and shared links are not read."""
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(message, dict) or _present(message.get("sticker_id")):
+        return []
+    items = message.get("attachments")
+    links = []
+    for entry in items[:ATTACHMENT_LIMIT] if isinstance(items, list) else ():
+        if not isinstance(entry, dict) or str(entry.get("type") or "").lower() not in (
+                "image", "audio"):
+            continue
+        content = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        url = content.get("url")
+        if isinstance(url, str) and url.strip() and not _present(content.get("sticker_id")):
+            links.append(url)
+    return links
+
+
+def message_key(mid: str) -> str:
+    """The inbox event key of a customer message (``meta_receiver.event_key("msg", [mid])``),
+    without loading the web stack; a test keeps the two equal."""
+    text = json.dumps([mid], separators=(",", ":"), ensure_ascii=False)
+    return "msg:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _referral(value: Any) -> Referral | None:

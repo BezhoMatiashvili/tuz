@@ -53,6 +53,16 @@ const log = dialog.querySelector('.chat__log');
 const form = dialog.querySelector('.chat__form');
 const input = dialog.querySelector('.chat__input');
 const sendButton = dialog.querySelector('.chat__send');
+// Photo and voice buttons, on the page only when the shop switched them on.
+const photoButton = dialog.querySelector('[data-chat-photo]');
+const micButton = dialog.querySelector('[data-chat-mic]');
+const micLabel = micButton ? micButton.getAttribute('aria-label') : '';
+const RECORD_SECONDS = 60;
+const PHOTO_SIDE = 1600; // enough to read a label or a VIN
+const AUDIO_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
+let recorder = null; // the voice message being recorded, and whether to send it
+let asking = false; // the browser is asking for the microphone
+let preparing = false; // a chosen photo is being made smaller
 const progress = dialog.querySelector('.chat__progress');
 const counter = dialog.querySelector('.chat__count');
 const carBar = dialog.querySelector('.chat__car');
@@ -443,8 +453,9 @@ function callLink() {
 
 function retryChip(node, attempt) {
   return chip(text('search.retry'), () => {
+    if (recorder || preparing) return;
     node.remove();
-    send(attempt.content, { quiet: true, shown: attempt.shown, origin: attempt.origin, choice: attempt.choice });
+    send(attempt.content, { quiet: true, shown: attempt.shown, origin: attempt.origin, choice: attempt.choice, file: attempt.file });
   });
 }
 
@@ -463,6 +474,7 @@ function addSteps(node, steps) {
 function failureText(error) {
   if (error.code === 'CHAT_DAILY_LIMIT') return text('chat.limit');
   if (error.code === 'CHAT_DISABLED') return text('chat.disabled');
+  if (error.code === 'CHAT_MEDIA_LIMIT') return text('chat.media_limit', 'chat.error');
   if (error.status === 429) return text('chat.busy');
   if (error.message === 'TIMEOUT') return text('chat.timeout', 'chat.error');
   if (!error.status && window.navigator && window.navigator.onLine === false) return text('chat.offline', 'chat.error');
@@ -654,12 +666,8 @@ function openAhead() {
   opening = request;
 }
 
-/**
- * Post the message, into the conversation that was opened ahead or one created now.
- * `choice` is the number of the answer that was tapped, when the message came from one.
- * Returns nothing when a "New chat" overtook it before it was sent.
- */
-async function submit(content, choice, rev, retried = false) {
+/** The conversation opened ahead, or one created now; null when a "New chat" overtook. */
+async function ensure(rev) {
   if (opening) await opening;
   if (rev !== revision) return null;
   if (!conversation) {
@@ -670,7 +678,117 @@ async function submit(content, choice, rev, retried = false) {
     }
     conversation = created.conversation_id;
   }
-  const id = conversation;
+  return conversation;
+}
+
+/**
+ * Send a photo or a voice message. The server reads it and starts the turn itself:
+ * `shown` is what it heard, for the visitor's own bubble.
+ */
+async function upload(file, rev, retried = false) {
+  const id = await ensure(rev);
+  if (!id) return null;
+  try {
+    const started = await api(`${BASE}/${id}/media`, { method: 'POST', raw: file.blob });
+    if (!started.unreadable) spoken = true;
+    return {
+      conversation: id, turn: started.turn_id, shown: started.shown || '',
+      unreadable: Boolean(started.unreadable), restarted: false,
+    };
+  } catch (error) {
+    if (error.status === 404 && !retried && rev === revision) {
+      const lost = spoken;
+      conversation = null;
+      spoken = false;
+      const ids = await upload(file, rev, true);
+      return ids && { ...ids, restarted: lost };
+    }
+    throw error;
+  }
+}
+
+/** A photo made small enough to send; drawing it again also drops its location data. */
+async function shrink(photo) {
+  const bitmap = await window.createImageBitmap(photo);
+  const scale = Math.min(1, PHOTO_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const blob = await new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.85));
+  if (!blob) throw new Error('PHOTO');
+  return blob;
+}
+
+/** Stop recording; `keep` sends what was recorded. */
+function stopRecording(keep) {
+  if (!recorder) return;
+  recorder.keep = keep;
+  if (recorder.media.state !== 'inactive') recorder.media.stop();
+}
+
+async function record() {
+  if (busy || closed || recorder || asking || preparing) return;
+  openAhead();
+  const rev = revision;
+  let stream;
+  asking = true;
+  try {
+    stream = await window.navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    if (rev === revision) addMessage('assistant', text('chat.mic_denied', 'chat.error'));
+    return;
+  } finally {
+    asking = false;
+  }
+  // The visitor may have closed the chat or moved on while the browser asked.
+  if (rev !== revision || !dialog.open || busy || closed || preparing) {
+    for (const track of stream.getTracks()) track.stop();
+    return;
+  }
+  const mimeType = AUDIO_TYPES.find((type) => window.MediaRecorder.isTypeSupported(type));
+  const media = new window.MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 });
+  const current = { media, keep: true };
+  recorder = current;
+  const chunks = [];
+  const started = Date.now();
+  const tick = () => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    progress.textContent = fill(text('chat.recording'), { seconds });
+    if (seconds >= RECORD_SECONDS) stopRecording(true);
+  };
+  const timer = window.setInterval(tick, 500);
+  media.addEventListener('dataavailable', (event) => {
+    if (event.data.size) chunks.push(event.data);
+  });
+  media.addEventListener('stop', () => {
+    window.clearInterval(timer);
+    for (const track of stream.getTracks()) track.stop();
+    recorder = null;
+    progress.textContent = '';
+    micButton.removeAttribute('data-recording');
+    micButton.setAttribute('aria-label', micLabel);
+    syncSend();
+    if (!current.keep || rev !== revision) return;
+    const blob = new window.Blob(chunks, { type: media.mimeType.split(';')[0] });
+    if (blob.size) send('', { file: { blob, kind: 'voice' } });
+  });
+  media.start();
+  tick();
+  micButton.setAttribute('data-recording', '');
+  micButton.setAttribute('aria-label', text('chat.mic_stop'));
+  syncSend();
+}
+
+/**
+ * Post the message, into the conversation that was opened ahead or one created now.
+ * `choice` is the number of the answer that was tapped, when the message came from one.
+ * Returns nothing when a "New chat" overtook it before it was sent.
+ */
+async function submit(content, choice, rev, retried = false) {
+  const id = await ensure(rev);
+  if (!id) return null;
   const body = { message: content, language: 'auto' };
   if (choice) body.choice = choice;
   try {
@@ -749,20 +867,26 @@ function liveBubble(language) {
 /**
  * Send a message. `shown` is what the visitor's bubble says when that differs from what
  * is sent (a tapped answer shows its label), `origin` the answer button it came from,
- * `choice` that answer's number, and `quiet` skips the bubble for a second try.
+ * `choice` that answer's number, and `quiet` skips the bubble for a second try. `file`
+ * is a photo or a voice message ({ blob, kind }) sent instead of words.
  */
-async function send(message, { quiet = false, shown = '', origin = null, choice = 0 } = {}) {
-  const content = String(message).trim().slice(0, LIMIT);
-  if (!content || busy || closed) return;
+async function send(message, { quiet = false, shown = '', origin = null, choice = 0, file = null } = {}) {
+  const content = file ? '' : String(message).trim().slice(0, LIMIT);
+  // Words wait for a recording or a photo on its way: sending them would lose it.
+  if ((!content && !file) || busy || closed || (!file && (recorder || preparing))) return;
   busy = true;
   const rev = revision;
-  const attempt = { content, shown, origin, choice, open: retire(origin), live: null };
+  const attempt = { content, shown, origin, choice, file, open: retire(origin), live: null };
   asked = false;
   hint = '';
   if (editingCar) carEdit(false);
   else setPlaceholder();
   syncSend();
-  if (!quiet) {
+  let bubble = null;
+  if (!quiet && file) {
+    bubble = addMessage('user', text(file.kind === 'voice' ? 'chat.voice_sent' : 'chat.photo_sent'));
+    progress.textContent = text('chat.media_reading', 'chat.typing');
+  } else if (!quiet) {
     const typed = shown ? tidy(shown) : content;
     const masked = mask(typed);
     addMessage('user', masked);
@@ -791,8 +915,18 @@ async function send(message, { quiet = false, shown = '', origin = null, choice 
     progress.textContent = '';
   };
   try {
-    const ids = await submit(content, choice, rev);
+    const ids = file ? await upload(file, rev) : await submit(content, choice, rev);
     if (rev !== revision || !ids) return;
+    if (ids.unreadable) {
+      settle();
+      asked = restore(attempt.open);
+      addMessage('assistant', text('chat.unreadable', 'chat.error'));
+      return;
+    }
+    if (ids.shown && bubble) {
+      // What the server heard, so that a wrong word or number is seen at once.
+      bubble.querySelector('p').textContent = `🎤 ${mask(ids.shown)}`;
+    }
     if (ids.restarted) {
       // The old conversation had expired and with it the car: say so, once, and start clean.
       setCar('');
@@ -929,6 +1063,7 @@ function greet() {
 
 function reset() {
   revision += 1;
+  stopRecording(false);
   forget();
   busy = false;
   closed = false;
@@ -960,7 +1095,11 @@ function reset() {
 
 /** Nothing to send, a turn in flight or a closed composer: the button says so. */
 function syncSend() {
-  sendButton.disabled = busy || closed || !input.value.trim();
+  const taken = Boolean(recorder) || preparing;
+  sendButton.disabled = busy || closed || taken || !input.value.trim();
+  if (photoButton) photoButton.disabled = busy || closed || taken;
+  // While recording the button stays live: it is how the recording is finished.
+  if (micButton) micButton.disabled = !recorder && (busy || closed || preparing);
 }
 
 /** The counter stays out of the way until the limit is near. */
@@ -992,10 +1131,46 @@ function reserve() {
   grow();
 }
 
+if (photoButton) {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = 'image/*';
+  picker.hidden = true;
+  form.append(picker);
+  photoButton.addEventListener('click', () => picker.click());
+  picker.addEventListener('change', async () => {
+    const chosen = picker.files && picker.files[0];
+    picker.value = '';
+    if (!chosen || busy || closed || recorder || preparing) return;
+    openAhead();
+    const rev = revision;
+    let blob;
+    preparing = true;
+    syncSend();
+    try {
+      blob = await shrink(chosen);
+    } catch {
+      if (rev === revision) addMessage('assistant', text('chat.photo_failed', 'chat.error'));
+      return;
+    } finally {
+      preparing = false;
+      syncSend();
+    }
+    if (rev === revision) send('', { file: { blob, kind: 'photo' } });
+  });
+}
+
+// A browser that cannot record keeps the button hidden: the visitor types or sends a photo.
+if (micButton && window.MediaRecorder && window.navigator.mediaDevices?.getUserMedia
+    && AUDIO_TYPES.some((type) => window.MediaRecorder.isTypeSupported(type))) {
+  micButton.hidden = false;
+  micButton.addEventListener('click', () => (recorder ? stopRecording(true) : record()));
+}
+
 form.addEventListener('submit', (event) => {
   event.preventDefault();
   const value = input.value;
-  if (!value.trim() || busy || closed) return;
+  if (!value.trim() || busy || closed || recorder || preparing) return;
   input.value = '';
   grow();
   showCount();
@@ -1099,6 +1274,7 @@ export function close() {
 }
 
 dialog.addEventListener('close', () => {
+  stopRecording(false);
   announce(false);
   dialog.style.height = '';
   dialog.style.top = '';
@@ -1148,4 +1324,7 @@ dialog.addEventListener('click', (event) => {
 phone.addEventListener('change', close);
 
 // Free the conversation when the page goes away.
-window.addEventListener('pagehide', forget);
+window.addEventListener('pagehide', () => {
+  stopRecording(false);
+  forget();
+});

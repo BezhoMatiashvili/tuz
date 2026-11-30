@@ -37,6 +37,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import Jsonb
 
 from automotive.messenger_engine import EngineResult, MessengerConversations, MessengerEngine
+from automotive.messenger_events import message_key
 from automotive.messenger_render import (
     TEXTS,
     bot_failed_text,
@@ -473,6 +474,10 @@ class FakeStore:
 
     def deliver(self, field, payload, *, page_id=PAGE, event_key=None) -> int:
         inbox_id = next(self.ids)
+        message = payload.get("message") if isinstance(payload, dict) else None
+        if event_key is None and isinstance(message, dict) and message.get("mid") \
+                and not message.get("is_echo"):
+            event_key = message_key(message["mid"])  # as the receiver keys it
         self.inbox.append({
             "inbox_id": inbox_id,
             "event_key": event_key or "msg:" + hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
@@ -483,6 +488,17 @@ class FakeStore:
 
     def row(self, inbox_id) -> dict:
         return next(row for row in self.inbox if row["inbox_id"] == inbox_id)
+
+    def inbox_payload(self, event_key) -> dict | None:
+        self._hit("inbox_payload")
+        found = next((row for row in self.inbox if row["event_key"] == event_key), None)
+        return copy.deepcopy(found["payload"]) if found else None
+
+    def set_reading(self, mid, text, attachments) -> None:
+        self._hit("set_reading")
+        found = next(row for row in self.message_rows if row["mid"] == mid)
+        found["body"] = "\n".join(filter(None, (found["body"], text)))[:4000]
+        found["attachments"] = [dict(item) for item in attachments]
 
     def claim_inbox(self, limit=20, *, lease_seconds=300, max_attempts=5) -> list[dict]:
         self._hit("claim_inbox")

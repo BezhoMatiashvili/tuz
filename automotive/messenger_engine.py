@@ -40,6 +40,7 @@ from automotive.assistant_tools import HANDLE
 from automotive.chat import VIN_PATTERN, _redact
 from automotive.conversations import ConversationError, ConversationStore
 from automotive.live_alerts import TurnAlerts, turn_alerts
+from automotive.media_text import own_words
 from automotive.meta_config import ROOT
 from automotive.site_chat import SAID_LIMIT, plain, public_turn
 from automotive.site_repository import SERVICE_COLUMNS
@@ -218,6 +219,13 @@ class MessengerEngine:
         self._closers = tuple(closers)
         self._closing = threading.Event()
         self._preparing = threading.Lock()
+
+    def media_enabled(self) -> bool:
+        """The owner's dashboard switch for photos and voice on Messenger (texts > Chat)."""
+        try:
+            return bool(self.content.snapshot()["sections"]["chat"].get("media_messenger"))
+        except Exception:
+            return False
 
     def prepare(self) -> bool:
         """Get the next turn's slow parts ready off its path: the catalogue index, and the
@@ -694,7 +702,7 @@ def _said(state: dict, message: str) -> str:
     one they typed themselves stays in the reply. The history's questions are theirs."""
     words = [entry.get("question") for entry in state.get("history") or []
              if isinstance(entry, dict)]
-    return " ".join(plain(text) for text in [*words, message]
+    return " ".join(plain(own_words(text, documents=False)) for text in [*words, message]
                     if isinstance(text, str))[-SAID_LIMIT:]
 
 

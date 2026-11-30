@@ -205,10 +205,12 @@ class Pages:
     """Renders templates; one instance per application."""
 
     def __init__(self, *, content: Any, catalog_store: Any, assets: Assets | None = None,
-                 chat_available: Any = lambda: False, public_origin: str = "") -> None:
+                 chat_available: Any = lambda: False, public_origin: str = "",
+                 media_available: Any = lambda: False) -> None:
         self.content, self.catalog_store = content, catalog_store
         self.assets = assets or Assets()
         self.chat_available = chat_available
+        self.media_available = media_available
         self.public_origin = public_origin.rstrip("/")
         # Links the landing page shows to the parts pages (set by automotive.site_seo).
         self.landing_links: Any = lambda language, **_: {
@@ -251,6 +253,7 @@ class Pages:
         catalog = self.catalog_store.current()
         strings = STRINGS[language]
         chat_on = bool(view["chat"].get("enabled")) and self.chat_available()
+        media_on = bool(chat_on and view["chat"].get("media_site") and self.media_available())
         data = {
             "lang": language,
             "currency": view["brand"].get("currency") or "₾",
@@ -263,7 +266,7 @@ class Pages:
         return self.render(
             "landing.html", request, cache="revalidate", lang=language, t=strings, c=view,
             services=view["services"], gallery=self._gallery(view, snapshot, language),
-            in_stock=data["inStock"], chat_on=chat_on, data=data,
+            in_stock=data["inStock"], chat_on=chat_on, media_on=media_on, data=data,
             year=time.localtime().tm_year,
             canonical=origin + ("/" if language == "ka" else "/en"),
             alternates={"ka": origin + "/", "en": origin + "/en"},

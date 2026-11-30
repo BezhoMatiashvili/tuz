@@ -54,6 +54,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "cap_phone": "დღევანდელი ლიმიტი ამოიწურა. დაგვირეკეთ ნომერზე {phone} ან მოგვწერეთ ხვალ.",
         "media": ("ჩატში ჯერ მხოლოდ ტექსტს ვკითხულობთ. მოგვწერეთ, გთხოვთ, მანქანა ან VIN კოდი "
                   "და რომელი ნაწილი გჭირდებათ."),
+        "unreadable": "ვერ გავარჩიე, გთხოვთ, ტექსტად მომწეროთ.",
         "vins": ("შეტყობინებაში ორი სხვადასხვა VIN კოდია. გთხოვთ, მოგვწეროთ ერთი: იმ მანქანის, "
                  "რომლისთვისაც ნაწილს ეძებთ."),
         "status_on": "ბოტი: ჩართულია",
@@ -91,6 +92,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "cap_phone": "Today's limit is used up. Call us at {phone} or write again tomorrow.",
         "media": ("For now we can only read text here. Please type your car or VIN and the "
                   "part you need."),
+        "unreadable": "I couldn't make that out. Please type it.",
         "vins": ("Your message has two different VINs. Please send just one, for the car you "
                  "need the part for."),
         "status_on": "Bot: on",
@@ -288,6 +290,11 @@ def cap_notice(language: Any, phone: Any = "") -> str:
 def media_only_text(language: Any) -> str:
     """For a photo, voice note, sticker or other attachment without text."""
     return TEXTS[text_language(language)]["media"]
+
+
+def unreadable_text(language: Any) -> str:
+    """For a photo or voice message that could not be read, with no other words."""
+    return TEXTS[text_language(language)]["unreadable"]
 
 
 def conflicting_vins_text(language: Any) -> str:

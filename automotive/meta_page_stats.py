@@ -244,9 +244,9 @@ def _image_session() -> requests.Session:
     return session
 
 
-def refuse_url(url: Any) -> str:
-    """Why a picture address is not fetched ('' when it may be): only https on Meta's own
-    hosts (``*.fbcdn.net``, ``*.facebook.com``), the standard port, no credentials."""
+def refuse_url(url: Any, hosts: tuple[str, ...] = IMAGE_HOSTS) -> str:
+    """Why an address is not fetched ('' when it may be): only https on Meta's own hosts
+    (by default ``*.fbcdn.net``, ``*.facebook.com``), the standard port, no credentials."""
     if not isinstance(url, str) or not url or len(url) > URL_LIMIT:
         return "no_url"
     try:
@@ -257,7 +257,7 @@ def refuse_url(url: Any) -> str:
     if parts.scheme != "https":
         return "not_https"
     host = (parts.hostname or "").lower().rstrip(".")
-    if not any(host == name or host.endswith("." + name) for name in IMAGE_HOSTS):
+    if not any(host == name or host.endswith("." + name) for name in hosts):
         return "host"
     if port not in (None, 443) or parts.username or parts.password:
         return "address"

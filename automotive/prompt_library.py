@@ -166,6 +166,17 @@ PROMPTS: tuple[Prompt, ...] = (
             ("ეკითხება AI მოდელს, რომელი ზეთი სჭირდება მანქანას. კოდში იცვლება.",
              "Asks a model which oil a car takes. Changed in the code."),
             "automotive.oil_model:SYSTEM"),
+    _prompt("media.voice_system", "bot",
+            ("ხმოვანის წაკითხვის ინსტრუქცია", "Voice transcription instructions"),
+            ("ეუბნება AI მოდელს, როგორ ჩაწეროს კლიენტის ხმოვანი. კოდში იცვლება.",
+             "Tells a model how to write down a customer's voice message. Changed in the "
+             "code."),
+            "automotive.media_reader:VOICE_SYSTEM"),
+    _prompt("media.photo_system", "bot",
+            ("ფოტოს წაკითხვის ინსტრუქცია", "Photo reading instructions"),
+            ("ეუბნება AI მოდელს, რა ამოიკითხოს კლიენტის ფოტოდან. კოდში იცვლება.",
+             "Tells a model what to read from a customer's photo. Changed in the code."),
+            "automotive.media_reader:PHOTO_SYSTEM"),
     # -- web research inside a turn ---------------------------------------------------------
     _prompt("research.system", "research",
             ("ვებ-ძიების ინსტრუქციები", "Web research instructions"),

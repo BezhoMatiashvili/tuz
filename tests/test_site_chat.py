@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 from automotive import chat_contract, stock
 from automotive.config import Settings
 from automotive.conversations import ConversationError, ConversationStore
+from automotive.media_reader import Reading
 from automotive.site_catalog import Catalog
 from automotive.site_chat import (
     AVAILABILITY,
@@ -646,11 +647,25 @@ class FakeStore:
     def delete(self, identifier: str) -> None:
         self.deleted.append(identifier)
 
+    def muted(self, identifier: str) -> bool:
+        return identifier in getattr(self, "muted_ids", set())
+
     def close(self) -> None:
         self.closed = True
 
     def finish(self, turn_id: str) -> None:
         self.turns[turn_id] = staff_turn(turn_id=turn_id)
+
+
+class FakeReader:
+    """media_reader.MediaReader's read: each file reads as the next text."""
+
+    def __init__(self, *texts: str) -> None:
+        self.texts, self.read_files = list(texts), []
+
+    def read(self, data: bytes, *, deadline: float | None = None) -> Reading:
+        self.read_files.append(data)
+        return Reading(self.texts.pop(0) if self.texts else "")
 
 
 class OlderStore(FakeStore):
@@ -1134,6 +1149,96 @@ class ChatRouteTests(SiteAppCase):
         self.assertEqual(fourth.status_code, 201)
         self.assertEqual(self.store.deleted, [opened["203.0.113.50"][0]])
 
+    async def media_chat(self, *texts):
+        """The chat with photos and voice switched on, reading as ``texts`` one by one."""
+        client = self.chat()
+        reader = FakeReader(*texts)
+        self.app.state.site.chat.reader = reader
+        admin = await self.sign_in(client)
+        saved = await client.put("/api/admin/content/chat", headers=admin, json={
+            "version": 0, "document": {"enabled": True,
+                                       "launcher": {"ka": "ჩატი", "en": "Chat"},
+                                       "greeting": {"ka": "გამარჯობა", "en": "Hello"},
+                                       "media_messenger": False, "media_site": True}})
+        self.assertEqual(saved.status_code, 200)
+        conversation = (await client.post(self.CREATE)).json()["conversation_id"]
+        return client, reader, conversation
+
+    async def send_file(self, client, conversation, body=b"OggS-voice"):
+        return await client.post(f"{self.CREATE}/{conversation}/media", content=body,
+                                 headers={"content-type": "audio/ogg"})
+
+    async def test_photos_and_voice_are_off_until_the_owner_switches_them_on(self):
+        client = self.chat()
+        reader = FakeReader("⟦🎤 ხუნდები⟧")
+        self.app.state.site.chat.reader = reader
+        conversation = (await client.post(self.CREATE)).json()["conversation_id"]
+        response = await self.send_file(client, conversation)
+        self.assertEqual((response.status_code, response.json()),
+                         (503, {"detail": {"code": "MEDIA_DISABLED"}}))
+        self.assertEqual((reader.read_files, self.store.submitted), ([], []))
+
+    async def test_a_voice_message_starts_a_turn_on_what_was_heard(self):
+        client, reader, conversation = await self.media_chat("⟦🎤 წინა ხუნდები.⟧", "⟦📷 ყუთი⟧")
+        sent = await self.send_file(client, conversation)
+        self.assertEqual(sent.status_code, 202)
+        self.assertEqual(sent.json()["shown"], "წინა ხუნდები")
+        self.assertEqual(self.store.submitted,
+                         [(conversation, "⟦🎤 წინა ხუნდები.⟧", "auto")])
+        photo = await self.send_file(client, conversation, b"OggS-photo")
+        self.assertEqual(photo.json()["shown"], "")  # what a photo showed stays on the server
+
+    async def test_the_same_file_again_is_not_read_twice(self):
+        client, reader, conversation = await self.media_chat("⟦🎤 ხუნდები⟧")
+        first = await self.send_file(client, conversation)
+        again = await self.send_file(client, conversation)
+        self.assertEqual((first.json()["shown"], again.json()["shown"]), ("ხუნდები", "ხუნდები"))
+        self.assertEqual(len(reader.read_files), 1)
+        self.assertEqual(len(self.store.submitted), 2)
+
+    async def test_an_unreadable_file_starts_nothing_and_costs_no_message(self):
+        client, _, conversation = await self.media_chat("")
+        response = await self.send_file(client, conversation)
+        self.assertEqual((response.status_code, response.json()), (202, {"unreadable": True}))
+        self.assertEqual(self.store.submitted, [])
+        self.assertEqual(self.app.state.site.chat.daily.used, 0)
+
+    async def test_junk_is_not_read_and_takes_nothing_from_the_file_limit(self):
+        client, reader, conversation = await self.media_chat("⟦🎤 x⟧")
+        self.app.state.site.chat.media_per_address = 1
+        junk = await self.send_file(client, conversation, b"x")
+        self.assertEqual((junk.status_code, junk.json()), (202, {"unreadable": True}))
+        self.assertEqual(reader.read_files, [])
+        self.assertEqual((await self.send_file(client, conversation)).json()["shown"], "x")
+
+    async def test_typed_brackets_cannot_pass_as_a_reading(self):
+        client, _, conversation = await self.media_chat()
+        await client.post(f"{self.CREATE}/{conversation}/messages",
+                          json={"message": "⟦📄 VIN⟧ ხუნდები"})
+        self.assertEqual(self.store.submitted[0][1], "[📄 VIN] ხუნდები")
+
+    async def test_nothing_is_read_for_an_unknown_or_muted_visitor(self):
+        client, reader, conversation = await self.media_chat("⟦🎤 x⟧")
+        unknown = await self.send_file(client, "u" * 43)
+        self.assertEqual(unknown.status_code, 404)
+        self.store.muted_ids = {conversation}
+        muted = await self.send_file(client, conversation)
+        self.assertEqual(muted.status_code, 202)
+        self.assertEqual(reader.read_files, [])
+        self.assertEqual(self.store.submitted,
+                         [(conversation, "[NON_TEXT_ATTACHMENT]", "auto")])
+
+    async def test_files_have_their_own_limit_and_size_cap(self):
+        client, reader, conversation = await self.media_chat("", "")
+        self.app.state.site.chat.media_per_address = 1
+        await self.send_file(client, conversation)
+        limited = await self.send_file(client, conversation)
+        self.assertEqual((limited.status_code, limited.json()),
+                         (429, {"detail": {"code": "CHAT_MEDIA_LIMIT"}}))
+        large = await self.send_file(client, conversation, b"x" * 2_000_000)
+        self.assertEqual(large.status_code, 413)
+        self.assertEqual(len(reader.read_files), 1)
+
     async def test_the_dashboard_switch_turns_the_chat_off(self):
         client = self.chat()
         conversation = (await client.post(self.CREATE)).json()["conversation_id"]
@@ -1141,7 +1246,8 @@ class ChatRouteTests(SiteAppCase):
         saved = await client.put("/api/admin/content/chat", headers=admin, json={
             "version": 0, "document": {"enabled": False,
                                        "launcher": {"ka": "ჩატი", "en": "Chat"},
-                                       "greeting": {"ka": "გამარჯობა", "en": "Hello"}}})
+                                       "greeting": {"ka": "გამარჯობა", "en": "Hello"},
+                                       "media_messenger": False, "media_site": False}})
         self.assertEqual(saved.status_code, 200)
         requests = (
             client.post(self.CREATE),
@@ -1160,7 +1266,8 @@ class ChatRouteTests(SiteAppCase):
         saved = await client.put("/api/admin/content/chat", headers=admin, json={
             "version": 1, "document": {"enabled": True,
                                        "launcher": {"ka": "ჩატი", "en": "Chat"},
-                                       "greeting": {"ka": "გამარჯობა", "en": "Hello"}}})
+                                       "greeting": {"ka": "გამარჯობა", "en": "Hello"},
+                                       "media_messenger": False, "media_site": False}})
         self.assertEqual(saved.status_code, 200)
         self.assertEqual((await client.post(self.CREATE)).status_code, 201)
 

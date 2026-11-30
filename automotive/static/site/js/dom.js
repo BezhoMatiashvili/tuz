@@ -74,15 +74,19 @@ export function icon(name) {
 
 /**
  * Call the site API. Cookies are never sent. A failure throws an Error carrying
- * `status` and the server's `code` (for example RATE_LIMITED).
+ * `status` and the server's `code` (for example RATE_LIMITED). `raw` is a Blob sent as
+ * it is (a photo or a voice message).
  */
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function api(path, { method = 'GET', body, raw, signal } = {}) {
+  let headers;
+  if (raw) headers = { 'content-type': raw.type || 'application/octet-stream' };
+  else if (body !== undefined) headers = { 'content-type': 'application/json' };
   const response = await fetch(path, {
     method,
     signal,
     credentials: 'omit',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers,
+    body: raw || (body === undefined ? undefined : JSON.stringify(body)),
   });
   let payload = null;
   try {
