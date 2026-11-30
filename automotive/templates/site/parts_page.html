@@ -79,7 +79,6 @@
     {% if items %}
     <section aria-labelledby="items-title">
       <h2 class="t-h3" id="items-title">{{ t["seo.items"] }}</h2>
-      {% if note %}<p class="results__note">{{ icon("info") }}<span>{{ note }}</span></p>{% endif %}
       <ul class="results__list">
         {% for item in items %}
         <li class="result"><span class="result__name">{{ item.name }}</span><span class="result__price{% if item.ask %} result__price--ask{% endif %}">{{ item.price }}</span>{% if item.meta %}<span class="result__meta">{{ item.meta }}</span>{% endif %}</li>

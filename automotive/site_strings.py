@@ -66,9 +66,6 @@ _KA = {
     "js.search.retry": "ხელახლა ცდა",
     "js.search.busy": "ძალიან ბევრი მოთხოვნაა. სცადეთ რამდენიმე წამში.",
     "js.search.need": "აირჩიეთ მარკა ან ჩაწერეთ ნაწილის დასახელება.",
-    "js.search.confirm": "მარაგი ბოლო სინქრონიზაციის მიხედვითაა. დარეკეთ დასაზუსტებლად.",
-    "js.search.stale": ("მარაგის მონაცემი ძველია. მოქმედებს ბოლო ცნობილი მდგომარეობა, "
-                        "გთხოვთ გადაამოწმოთ."),
     "js.search.ask": "ჰკითხეთ ასისტენტს",
     "js.search.models_loading": "იტვირთება...",
     "js.search.makes": "პოპულარული მარკები",
@@ -204,8 +201,6 @@ _EN = {
     "js.search.retry": "Try again",
     "js.search.busy": "Too many requests. Try again in a few seconds.",
     "js.search.need": "Choose a make or type the part you need.",
-    "js.search.confirm": "Stock is from the last sync. Call to confirm.",
-    "js.search.stale": "Stock data is old. This is the last known state, so please confirm.",
     "js.search.ask": "Ask the assistant",
     "js.search.models_loading": "Loading...",
     "js.search.makes": "Popular makes",

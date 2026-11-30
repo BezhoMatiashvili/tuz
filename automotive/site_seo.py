@@ -322,7 +322,6 @@ class PartsPages:
             "prev": parts_path(language, make_key, model_key, page - 1) if page > 1 else "",
             "next": (parts_path(language, make_key, model_key, page + 1)
                      if page < pages else "")}
-        freshness = index.catalog.freshness()
         observed = index.catalog.observed_at
         return self.pages.render(
             "parts_page.html", request, cache="revalidate", lang=language, t=t, c=view,
@@ -330,7 +329,6 @@ class PartsPages:
             origin=origin, title=title, description=description, heading=heading,
             lead=lead, crumbs=crumbs, ld=breadcrumb, items=items, models=models,
             makes=makes, pager=pager, make=make, search_href=home + "#parts",
-            note=(t[f"js.search.{freshness}"] if freshness in ("confirm", "stale") else ""),
             updated=observed.strftime("%Y-%m-%d") if observed else "",
             parts_index=parts_path(language), year=time.localtime().tm_year)
 

@@ -107,6 +107,14 @@ class PartsPageTests(PageRules):
         self.assertIn("/parts/toyota/camry", hrefs)  # six items: a model page
         self.assertNotIn("/parts/toyota/rav4", hrefs)  # two: none
 
+    async def test_old_stock_is_never_announced_to_a_customer(self):
+        client = self.serve_parts()
+        for freshness in ("confirm", "stale"):
+            with patch.object(Catalog, "freshness", return_value=freshness):
+                response = await client.get("/parts/toyota")
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("results__note", response.text, freshness)
+
     async def test_pages_exist_only_where_there_is_enough_stock(self):
         client = self.serve_parts()
         for path, status in (("/parts", 200), ("/en/parts", 200), ("/en/parts/toyota", 200),

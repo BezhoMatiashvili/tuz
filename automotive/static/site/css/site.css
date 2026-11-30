@@ -1215,25 +1215,6 @@ main:focus {
   opacity: 0.4;
 }
 
-.results__note {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 8px;
-  padding: 12px 14px;
-  border-left: 3px solid var(--stripe-500);
-  background: var(--ink-900);
-  color: var(--paper-100);
-  font-size: 0.9375rem;
-  line-height: 1.5;
-}
-
-.results__note .icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  margin-top: 1px;
-  color: var(--stripe-500);
-}
-
 /* One hairline between rows, none around the list. */
 .result {
   display: grid;

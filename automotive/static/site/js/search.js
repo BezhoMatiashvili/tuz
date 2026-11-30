@@ -149,11 +149,6 @@ function showResults(result, query, append) {
   let list = body.querySelector('.results__list:not([aria-hidden])');
   if (!append || !list) {
     clearBody();
-    if (result.freshness === 'confirm' || result.freshness === 'stale') {
-      const note = el('p', 'results__note');
-      note.append(icon('info'), el('span', '', text(`search.${result.freshness}`)));
-      body.append(note);
-    }
     list = el('ul', 'results__list');
     // Product names are Georgian whatever the page language is.
     list.lang = 'ka';
