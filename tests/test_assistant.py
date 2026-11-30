@@ -131,14 +131,15 @@ class Oil:
     ``engines`` are the (size, fuel) pairs it lists when asked which engines fit."""
 
     def __init__(self, grade="5W-30", status="answered", capacity=4.4, standards=("API SN",),
-                 engines=((2.5, "petrol"), (2.5, "hybrid"))):
+                 engines=((2.5, "petrol"), (2.5, "hybrid")), grades=()):
         self.calls: list[dict] = []
         self.engine_calls: list[tuple[dict, str]] = []
         self.listed = [{"displacement_l": size, "fuel": fuel, "name": f"{size} {fuel}"}
                        for size, fuel in engines]
+        grades = list(grades) or [grade]
         self.answer = {"status": status} if status != "answered" else {
-            "status": status, "grade": grade, "standards": list(standards),
-            "capacity_l": capacity}
+            "status": status, "grade": grades[0], "grades": grades,
+            "standards": list(standards), "capacity_l": capacity}
 
     def ask(self, car, wait):
         self.calls.append(dict(car))
@@ -3306,6 +3307,145 @@ class ApprovalTests(unittest.TestCase):
         result = run(service(Script(done(reply=reply))), "ზეთი")
         self.assertEqual(result["answer"].split("\n"), [
             "🚗 Camry 2015 · 2.5 ბენზინი", "🛢 5W-30 · API SN", "📏 დაახლოებით 4.4 ლ"])
+
+
+class StandInTests(unittest.TestCase):
+    """A maker's approval: the lookup's other viscosities are offered too, and something stands
+    for an approval that no stocked oil of any of them shows."""
+
+    BMW = ("BMW Longlife-01 FE", "BMW Longlife-12 FE", "BMW Longlife-01")
+    LISTED = ("0W-30", "5W-30", "0W-40", "5W-40")
+    ASKED = car(make="BMW", model="X6", year=2020, engine_litres=4.4, fuel="petrol")
+    TEXT = "BMW X6 2020 4.4 ბენზინი ზეთი"
+
+    @staticmethod
+    def oil_row(number, name, store="8"):  # litres: two whole packs of the largest here
+        return row(f"s{number}", str(8000 + number), f"ზეთი {name}", "UNIVERSAL", "X", "", "",
+                   "40", store, "0")
+
+    def shop(self, first_store="0"):
+        return [self.oil_row(1, "BMW 0W30 LL01FE 1L", first_store),
+                self.oil_row(2, "A 0W30 LL04 1L"), self.oil_row(3, "B 5W30 LL01 1L"),
+                self.oil_row(4, "C 0W40 LL01 4L"), self.oil_row(5, "D 5W40 LL01 4L")]
+
+    def guide(self, rows, *, standards=BMW, listed=LISTED, asked=ASKED, message=TEXT,
+              audience="public", decoded=None):
+        oil = Oil(standards=standards, grades=listed or ("0W-30",))
+        if listed is None:  # an answer kept from before the list was
+            del oil.answer["grades"]
+        script = Script(says(use("oil_guide", asked)), done())
+        chat = service(script, rows=rows, vin=decoded and Vin(decoded), oil=oil)
+        run(chat, message, vin=VIN if decoded else None, dialogue={"audience": audience})
+        content, error = tool_results(script.requests[1])[0]
+        self.assertFalse(error, content)
+        return content
+
+    @staticmethod
+    def offered(content):
+        needs = content["needs"]
+        return (needs["grades"], needs.get("required"),
+                [item[1] for item in content.get("rows", [])])
+
+    def test_a_sold_out_first_choice_gives_way_to_the_listed_viscosities(self):
+        script = Script(
+            says(use("oil_guide", self.ASKED)),
+            done(products=[product("r1", confidence="spec", evidence="LL01")],
+                 outcome="offered"))
+        result = run(service(script, rows=self.shop(),
+                             oil=Oil(standards=self.BMW, grades=self.LISTED)),
+                     self.TEXT, dialogue={"audience": "public"})
+        content = tool_results(script.requests[1])[0][0]
+        self.assertEqual(self.offered(content), (
+            ["5W-30", "0W-40", "5W-40"], "BMW Longlife-01",
+            ["ზეთი B 5W30 LL01 1L", "ზეთი C 0W40 LL01 4L", "ზეთი D 5W40 LL01 4L"]))
+        self.assertIn("at least one oil of each other one", content["note"])
+        self.assertEqual([card["product"]["product_name"] for card in result["cards"]],
+                         ["ზეთი B 5W30 LL01 1L"], result["diagnostics"]["corrections"])
+        self.assertEqual(len(script.requests), 2)
+
+    def test_only_a_listed_viscosity_stands_in(self):
+        self.assertEqual(self.offered(self.guide(self.shop(), listed=("0W-30", "5W-40"))),
+                         (["5W-40"], "BMW Longlife-01", ["ზეთი D 5W40 LL01 4L"]))
+        self.assertEqual(self.offered(self.guide(self.shop(), listed=("0W-30",)))[:2],
+                         (["0W-30"], "BMW Longlife-01 FE"))
+        # A grade the shop does not carry at all is served the same way.
+        self.assertEqual(self.offered(self.guide([self.oil_row(3, "B 5W30 LL01 1L")]))[:2],
+                         (["5W-30"], "BMW Longlife-01"))
+
+    def test_other_listed_viscosities_are_offered_beside_a_stocked_first_choice(self):
+        first = ["ზეთი A 0W30 LL04 1L", "ზეთი BMW 0W30 LL01FE 1L"]
+        alone = self.guide(self.shop(first_store="1"))
+        self.assertEqual(self.offered(alone), (["0W-30"], "BMW Longlife-01 FE", first))
+        self.assertIn("none filtered out", alone["note"])
+        both = [*self.shop(first_store="1"), self.oil_row(6, "E 5W40 LL01FE 1L")]
+        self.assertEqual(self.offered(self.guide(both)), (
+            ["0W-30", "5W-40"], "BMW Longlife-01 FE", [*first, "ზეთი E 5W40 LL01FE 1L"]))
+
+    def test_the_required_approval_in_a_listed_viscosity_comes_before_another(self):
+        rows = [*self.shop(), self.oil_row(6, "E 5W40 LL01FE 1L")]
+        self.assertEqual(self.offered(self.guide(rows)),
+                         (["5W-40"], "BMW Longlife-01 FE", ["ზეთი E 5W40 LL01FE 1L"]))
+
+    def test_less_than_a_whole_pack_is_not_stock(self):
+        # One litre of a four litre can: the card says it is not in stock.
+        rows = [self.oil_row(1, "BMW 0W30 LL01FE 4L", "1"), self.oil_row(3, "B 5W30 LL01 1L")]
+        self.assertEqual(self.offered(self.guide(rows))[:2], (["5W-30"], "BMW Longlife-01"))
+        rows = [self.oil_row(1, "BMW 0W30 LL01FE 1L", "0"),
+                self.oil_row(3, "B 5W30 LL01 4L", "3")]
+        self.assertEqual(self.offered(self.guide(rows))[:2], (["0W-30"], "BMW Longlife-01 FE"))
+        # The dregs of a drum whose size is not read: less than one of anything.
+        rows = [self.oil_row(1, "BMW 0W30 LL01FE 1L", "0"),
+                self.oil_row(3, "B 5W30 LL01 209", "0.5")]
+        self.assertEqual(self.offered(self.guide(rows))[:2], (["0W-30"], "BMW Longlife-01 FE"))
+
+    def test_a_thinner_oil_is_never_offered(self):
+        for store in ("2", "0"):
+            rows = [self.oil_row(1, "A 5W30 dexos1 1L", store),
+                    self.oil_row(2, "B 0W20 dexos1 1L")]
+            content = self.guide(rows, standards=("GM dexos1",), listed=("5W-30", "0W-20"))
+            self.assertEqual(self.offered(content),
+                             (["5W-30"], "GM dexos1", ["ზეთი A 5W30 dexos1 1L"]), store)
+
+    def test_only_a_petrol_engine_takes_another_approval(self):
+        rows = [self.oil_row(1, "A 5W30 LL04 1L", "0"), self.oil_row(2, "B 5W40 LL01 1L")]
+        decoded = {"make": "BMW", "model": "X5", "model_year": 2018, "displacement_l": "3.0",
+                   "engine_code": "N57"}
+
+        def guide(fuel):
+            return self.offered(self.guide(
+                rows, standards=("BMW Longlife-04", "BMW Longlife-01"),
+                listed=("5W-30", "0W-30", "5W-40"), asked=car(use_vin=True),
+                message=f"{VIN} ზეთი", decoded={**decoded, "fuel": fuel}))
+
+        for fuel, grades in (("Gasoline", ["5W-40"]), ("Diesel", ["5W-30"]),
+                             ("Gasoline, Electric (hybrid)", ["5W-30"]), ("", ["5W-30"])):
+            self.assertEqual(guide(fuel)[0], grades, fuel)
+        # The required approval itself in another viscosity serves any engine.
+        rows.append(self.oil_row(3, "C 0W30 LL04 1L"))
+        self.assertEqual(guide("Diesel"),
+                         (["0W-30"], "BMW Longlife-04", ["ზეთი C 0W30 LL04 1L"]))
+
+    def test_nothing_changes_without_a_maker_approval_a_list_or_a_customer(self):
+        first = (["0W-30"], "BMW Longlife-01 FE")
+        self.assertEqual(self.offered(self.guide(self.shop(), audience="staff"))[:2], first)
+        self.assertEqual(self.offered(self.guide(self.shop(), listed=None))[:2], first)
+        sold_out = [{**item, "stock_store": "0"} for item in self.shop()]
+        self.assertEqual(self.offered(self.guide(sold_out))[:2], first)
+        for standard in ("API SN", "ACEA C3"):
+            rows = [self.oil_row(1, f"A 0W30 {standard} 1L"),
+                    self.oil_row(2, f"B 5W30 {standard} 1L")]
+            self.assertEqual(self.offered(self.guide(rows, standards=(standard,))),
+                             (["0W-30"], standard, [f"ზეთი A 0W30 {standard} 1L"]), standard)
+
+    def test_only_a_makers_own_approval_stands_in(self):
+        listed = ["BMW Longlife-01 FE", "ACEA C3", "MB 229.5", "BMW Longlife-01"]
+        claims = assistant_oil_intake.approval_keys("ACEA C3, MB 229.5, BMW LL-01")
+        self.assertEqual(assistant_oil_intake.stand_in(listed, "ll01fe", claims, False),
+                         ("BMW Longlife-01", "ll01"))
+        self.assertEqual(assistant_oil_intake.stand_in(listed, "ll01fe", claims, True),
+                         ("", ""))
+        self.assertEqual(assistant_oil_intake.stand_in(
+            ["ACEA C3", "ACEA C2"], "aceac3", claims, False), ("", ""))
 
 
 class OilGuideRowsTests(unittest.TestCase):

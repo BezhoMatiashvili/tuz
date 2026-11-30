@@ -1,8 +1,10 @@
 """Which engine oil a car takes, asked of a model through OpenRouter.
 
 Gemini answers; GPT's small model is asked only when Gemini fails or names no grade. A request
-carries an allow-list of car facts, never the VIN. Only the first grade, the one the maker
-recommends, is used: in testing the further grades a model listed were not all permitted.
+carries an allow-list of car facts, never the VIN. The first grade is the one the maker
+recommends. The further ones listed are used only for an engine bound to a maker approval, where
+every oil offered must show it: in testing they were all permitted for such engines (when no
+thinner than the first), and often not for API and ILSAC ones.
 
 Gemini is also asked which engines fit what a customer said about the car (``engines``), so
 that an engine the chat model concluded from those words is only used when Gemini, asked on its
@@ -104,7 +106,8 @@ def car_facts(car: dict) -> dict[str, str]:
 
 
 def _answer(content: str) -> dict | None:
-    """The grade, standards and fill quantity of one reply, or None without a grade."""
+    """The grade, the listed grades, standards and fill quantity of one reply, or None without
+    a grade."""
     data = json.loads(re.search(r"\{.*\}", content, re.DOTALL).group())
     grades = data.get("grades") or []
     grade = normalize_grade(grades[0]) if grades else None
@@ -116,7 +119,8 @@ def _answer(content: str) -> dict | None:
     if isinstance(capacity, bool) or not isinstance(capacity, int | float) \
             or not 1 <= capacity <= 20:
         capacity = None
-    return {"grade": grade, "standards": standards, "capacity_l": capacity}
+    listed = [value for value in dict.fromkeys(map(normalize_grade, grades[:8])) if value]
+    return {"grade": grade, "grades": listed, "standards": standards, "capacity_l": capacity}
 
 
 def _engines(content: str) -> list[dict] | None:
@@ -146,11 +150,11 @@ class OilModel:
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="oil-model")
 
     def ask(self, car: dict, wait: float) -> dict:
-        """``{"status": "answered", "grade", "standards", "capacity_l"}``, "failed", or
+        """``{"status": "answered", "grade", "grades", "standards", "capacity_l"}``, "failed", or
         "pending" when the answer takes longer than ``wait`` seconds. A pending lookup goes on
         and is in the cache for the next call."""
         facts = car_facts(car)
-        key = {"models": [name for name, _ in MODELS], "system": SYSTEM,
+        key = {"models": [name for name, _ in MODELS], "system": SYSTEM, "keeps": "grades",
                **{name: facts.get(name, "").casefold() for name in SAME_CAR}}
         return self._asked(NAMESPACE, key, wait, lambda: self._lookup(facts))
 

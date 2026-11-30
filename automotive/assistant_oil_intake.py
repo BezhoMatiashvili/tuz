@@ -231,6 +231,28 @@ def requirement(standards: list[str], oils: list[str]) -> tuple[str, str]:
     return first or (_oldest(industry), "")
 
 
+# Approvals of one maker, one of which may stand for another; an ACEA class is no maker's.
+_MAKERS = ("mb2", "vw", "ll", "dexos", "wss")
+
+
+def maker_bound(key: str) -> bool:
+    return key.startswith(_MAKERS)
+
+
+def stand_in(standards: list[str], key: str, claims: set[str],
+             same_only: bool) -> tuple[str, str]:
+    """What may stand for the required maker approval ``key`` when no stocked oil of the grade
+    shows it: the first listed approval of the same maker that ``claims`` show, in any
+    viscosity. ``same_only`` keeps to the required one. Words and key, or two empty strings."""
+    family = next((prefix for prefix in _MAKERS if key.startswith(prefix)), "")
+    for standard in standards if family else ():
+        words, found = requirement([standard], [])
+        if found.startswith(family) and (found == key or not same_only) \
+                and covers(claims, {found}):
+            return words, found
+    return "", ""
+
+
 def near_miss(text: str, required: str) -> bool:
     """Whether the text names another approval of the required one's family, and not it: 229.51
     for 229.5, dexos2 for dexos1. A spelling that cannot be read is no near miss."""

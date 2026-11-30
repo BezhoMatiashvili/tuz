@@ -166,10 +166,11 @@ class OilModelTests(unittest.TestCase):
         logging.disable(logging.CRITICAL)
         self.addCleanup(logging.disable, logging.NOTSET)
 
-    def test_gemini_answers_and_only_the_first_grade_is_kept(self) -> None:
+    def test_gemini_answers_with_the_first_grade_and_the_list(self) -> None:
         server = Server(gemini=reply())
         answer = oil(server).ask({**TUCSON, "vin": VIN}, wait=5)
         self.assertEqual(answer, {"status": "answered", "grade": "5W-20",
+                                  "grades": ["5W-20", "5W-30"],
                                   "standards": ["API SM"], "capacity_l": 5.0})
         self.assertEqual(server.models, [GEMINI])
         request = server.requests[0]
@@ -181,6 +182,11 @@ class OilModelTests(unittest.TestCase):
         self.assertEqual(body["response_format"]["type"], "json_schema")
         self.assertEqual(request.headers["authorization"], "Bearer test-key")
         self.assertNotIn(VIN.encode(), request.content)
+
+    def test_the_list_holds_each_readable_grade_once(self) -> None:
+        listed = reply(grades=("SAE 0W-20", "0W-20", "SAE 30", "5W-30"))
+        answer = oil(Server(gemini=listed)).ask(TUCSON, wait=5)
+        self.assertEqual((answer["grade"], answer["grades"]), ("0W-20", ["0W-20", "5W-30"]))
 
     def test_every_gemini_failure_asks_gpt(self) -> None:
         failures = (httpx.Response(429), httpx.Response(500), httpx.ReadTimeout("slow"),

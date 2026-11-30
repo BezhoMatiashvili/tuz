@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,6 +36,7 @@ from automotive.codes import latin, normalize_code
 from automotive.oil_match import normalize_grade
 from automotive.parts_catalog import PartsCatalogService
 from automotive.recommendations import OIL_DPF_REQUIRED, OIL_MARKET_REQUIRED, RecommendationService
+from automotive.stock import IN_STORE, WITHIN_HOURS
 
 ROW_COLUMNS = ("id", "name", "vehicle", "brand", "code", "cross_codes", "price", "store",
                "warehouse")
@@ -74,6 +76,7 @@ SUPPLIER_SECONDS = 6.0  # how long supplier_parts waits for outside sources
 ENGINE_SECONDS = 18.0  # the wait for a described engine: both tries of oil_model, and a margin
 SHOP_OILS = 24  # the shop's oils of the named grades that oil_guide returns
 DRUM_LITRES = 20  # a pack this large is offered after every smaller one
+SELLABLE = (IN_STORE, WITHIN_HOURS)  # row states a customer can be served from
 SETTLE_SECONDS = 0.6  # no outside source running for this long: nothing more is coming
 POLL_SECONDS = 0.1
 SEARCH_LIMIT = 40
@@ -1669,18 +1672,37 @@ class Toolbox:
         needs: dict = {"grades": [answer["grade"]], "sources": [OIL_SOURCE]}
         if answer.get("capacity_l"):
             needs["capacity_about_l"] = answer["capacity_l"]
-        oils = self._grade_oils(answer["grade"])
+        oils = self._engine_oils(lambda row: normalize_grade(row.name) == answer["grade"])
         standards = answer.get("standards") or []
         required, self.oil_required = assistant_oil_intake.requirement(
             standards, [f"{row.name} {states}" for row, states in oils])
+        listed = answer.get("grades") or [answer["grade"]]
+        widened = self._maker_oils(listed, standards, required, self.oil_required, oils, car)
+        if widened:
+            required, self.oil_required, oils = widened
+            # The viscosities an offer can be made in, the lookup's order.
+            needs["grades"] = list(dict.fromkeys(
+                normalize_grade(row.name) for row, states in oils if _sellable(row)
+                and assistant_oil_intake.covers(assistant_oil_intake.approval_keys(
+                    f"{row.name} {states}"), {self.oil_required})))
         self.oil_requirement = required
         if required:
             needs["required"] = required
         if standards and self.audience != "public":
             needs["approvals"] = standards
-        note = ("needs.grades is the viscosity this engine takes and needs.required what it "
-                "must meet. needs.capacity_about_l is approximate: give it only as \"about\". ")
-        if oils:
+        several = len(needs["grades"]) > 1
+        note = (("needs.grades are the viscosities this engine takes, the recommended one first,"
+                 if several else "needs.grades is the viscosity this engine takes") +
+                " and needs.required what it must meet. needs.capacity_about_l is approximate: "
+                "give it only as \"about\". ")
+        if widened:
+            note += ("rows are the shop's engine oils to offer from: only those that show "
+                     "needs.required, as spec with that fragment as evidence. " + (
+                         "Within the four rows offer the first viscosity first and at least one "
+                         "oil of each other one; the oil line names every viscosity you offer "
+                         "and no other. " if several else "") +
+                     "No other search is needed.")
+        elif oils:
             note += ("rows are every engine oil of this grade the shop carries, none filtered "
                      "out: read name and states, " + (
                          "offer only those that show needs.required, as spec with that "
@@ -1797,11 +1819,47 @@ class Toolbox:
                 for engine in listed) + ". Take the options from these.")
         return Output({"status": "engine_ambiguous", "note": note})
 
-    def _grade_oils(self, grade: str) -> list[tuple[Any, str]]:
-        """Every engine oil of this grade with what the shop holds about its approvals, stocked
+    def _maker_oils(self, listed: list[str], standards: list[str], required: str, key: str,
+                    oils: list[tuple[Any, str]], car: dict) -> tuple | None:
+        """For a customer whose engine is bound to a maker approval: the words and key to meet
+        and the oils to offer from, when the lookup's other viscosities (never thinner when hot
+        than its first) add to the first one's oils. They add those with a stocked oil showing
+        the approval and, when no listed viscosity has one, what stands for it. None leaves the
+        first viscosity's oils."""
+        if self.audience != "public" or not assistant_oil_intake.maker_bound(key):
+            return None
+        hot = _viscosity(listed[0])[1]
+        others = [grade for grade in listed[1:] if _viscosity(grade)[1] >= hot]
+
+        def claims(item: tuple[Any, str]) -> set[str]:
+            return assistant_oil_intake.approval_keys(f"{item[0].name} {item[1]}")
+
+        def showing(found: str, items: list) -> list[tuple[Any, str]]:
+            return sorted((item for item in items if _sellable(item[0])
+                           and assistant_oil_intake.covers(claims(item), {found})),
+                          key=lambda item: listed.index(normalize_grade(item[0].name)))
+
+        more = self._engine_oils(
+            lambda row: _sellable(row) and normalize_grade(row.name) in others)
+        extra = showing(key, more)
+        if showing(key, oils):
+            return (required, key, oils + extra) if extra else None
+        if extra:
+            return required, key, extra
+        pool = [item for item in oils if _sellable(item[0])] + more
+        # Another approval only for an engine known to burn petrol: a particle filter does not
+        # take every approval of its maker.
+        same_only = not (car.get("fuel") and not assistant_followup.conflicts(
+            car, {"fuel": "petrol"}, ("fuel",)))
+        words, found = assistant_oil_intake.stand_in(
+            standards, key, set().union(*map(claims, pool)), same_only)
+        return (words, found, showing(found, pool)) if found else None
+
+    def _engine_oils(self, wanted: Callable[[Any], bool]) -> list[tuple[Any, str]]:
+        """The wanted engine oils with what the shop holds about their approvals, stocked
         first. One whose name and code disagree on the grade is never offered."""
         rows = [row for row in self.index.rows()
-                if normalize_grade(row.name) == grade and is_engine_oil(row.name)
+                if wanted(row) and is_engine_oil(row.name)
                 and not oil_grade_conflict(row.name, row.code)]
         # Drums come last: a customer fills an engine from bottles.
         rows.sort(key=lambda row: ((oil_pack(row.name) or 0) >= DRUM_LITRES,
@@ -1834,6 +1892,19 @@ class Toolbox:
             return {str(entry["source_product_id"]): entry for entry in read([grade])}
         except (OSError, RuntimeError, psycopg.Error):
             return {}
+
+
+def _sellable(row: Any) -> bool:
+    """Whether a customer can be served this engine oil: stocked, by at least one whole pack as
+    its card counts it, or one whole unit when the pack size cannot be read."""
+    counts = {"store": row.store, "tuz11": row.warehouse}
+    return row.state in SELLABLE and any(pack_counts(counts, oil_pack(row.name) or 1).values())
+
+
+def _viscosity(grade: str) -> tuple[int, int]:
+    """The cold and hot numbers of a grade written as "5W-30"."""
+    cold, hot = grade.split("W-")
+    return int(cold), int(hot)
 
 
 def _bounded(repository: Any) -> Any:
