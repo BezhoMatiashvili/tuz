@@ -24,6 +24,7 @@
 <script type="module" src="{{ asset('admin/js/app.js') }}"></script>
 </head>
 <body>
+{% include "partials/testers_ribbon.html" %}
 {# The dashboard is drawn by app.js after it has asked the server who is signed in.
    Until then: a quiet placeholder shaped like the first screen. #}
 <div class="app" id="app" data-state="loading">

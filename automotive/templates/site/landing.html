@@ -42,6 +42,7 @@
 {% endif %}
 </head>
 <body data-chat="{{ 'on' if chat_on else 'off' }}">
+{% include "partials/testers_ribbon.html" %}
 <a class="skip" href="#main">{{ t["nav.skip"] }}</a>
 {% include "partials/nav.html" %}
 <main id="main" tabindex="-1">

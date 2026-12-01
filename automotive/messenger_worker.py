@@ -58,7 +58,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg import sql
 
-from automotive import media_text
+from automotive import channels, media_text
 from automotive.dialogue import detect_language, small_talk
 from automotive.live_alerts import TurnAlerts
 from automotive.live_store import LiveStore
@@ -103,6 +103,7 @@ from automotive.meta_crypto import TokenCipherError
 from automotive.meta_graph import GraphError
 from automotive.meta_store import (
     ANY_CONTEXT,
+    BUSY,
     AutoReplyNotConfirmed,
     answered_since,
     bot_mode,
@@ -138,6 +139,11 @@ DRAIN_SECONDS = 70.0
 STALE_REPLY_SECONDS = 900
 RECOVERY_LIMIT = 200
 CACHE_SECONDS = 10.0
+# Release channels: how long a tester's message waits for the testers' worker before this one
+# answers it, and how soon a chat the other lane holds is looked at again.
+TAKEOVER = timedelta(seconds=90)
+LANE_WAIT_SECONDS = 15.0
+BUSY_RETRY_SECONDS = 5.0
 TEXT_LIMIT = 4000  # what the engine reads of one turn's text (messenger_engine.MESSAGE_LIMIT)
 # What the assistant reads of one message: readings of files are shortened to fit, typed words
 # are not.
@@ -588,6 +594,10 @@ class MessengerWorker:
     bot on already requires).
     """
 
+    # The release channel this worker serves (channels.py), and the lock that says it runs.
+    lane = channels.EVERYONE
+    lane_key = channels.LANE_AWARE
+
     def __init__(self, ctx: MetaContext, engine: Any, *, quiet_seconds: float | None = None,
                  max_wait_seconds: float | None = None, concurrent_turns: int | None = None,
                  typing_seconds: float = TYPING_SECONDS, poll_seconds: float = POLL_SECONDS,
@@ -646,6 +656,8 @@ class MessengerWorker:
         self._futures: set[Future] = set()
         self._futures_lock = threading.Lock()
         self._listening: bool | None = None
+        make_lock = getattr(self.store, "lane_lock", None)  # none in a store without lanes
+        self._lane_lock: Any = make_lock(self.lane_key) if make_lock else None
 
     # -- inbox -----------------------------------------------------------------------------
 
@@ -743,7 +755,8 @@ class MessengerWorker:
             return "standby"
         opened = self._arrived(psid, mid)
         # A tap on "more" is paged from the kept view, so it needs no warm engine.
-        if opened and quick_reply != MORE_PAYLOAD and self._turn_likely(thread, sent_at, text):
+        if (opened and quick_reply != MORE_PAYLOAD and not self._testers_own(thread)
+                and self._turn_likely(thread, sent_at, text)):
             prepare = getattr(self.engine, "prepare", None)
             if callable(prepare):
                 with contextlib.suppress(Exception):
@@ -776,7 +789,10 @@ class MessengerWorker:
         with self._sent_lock:
             if event.mid in self._sent:
                 return True
-        return bool(event.app_id) and event.app_id in self._own_apps()
+        if event.app_id and event.app_id in self._own_apps():
+            return True
+        # The testers' worker's sends are not in _sent; its reply attempt has them.
+        return all(self._lanes()) and self.store.sent_by_bot(event.mid)
 
     def _remember_shop_reply(self, event: PageEcho, before: list[dict]) -> None:
         """Put the shop's words in the chat's engine state as the answer to what the customer
@@ -798,10 +814,18 @@ class MessengerWorker:
                 said = _joined([row for row in before if row["mid"] not in covered])
                 self._active[psid].append((event.text, said))
                 return
-            state, _ = _split_state(thread.get("engine_state") if thread else None)
-            # The shop wrote last, so the options of the bot's last reply no longer apply.
-            self._save_state(psid, self._shop_reply(state, event.text, _joined(before)), {},
-                             _cleared_at(thread))
+            # The testers' worker may save this chat's state at any moment: then save only over
+            # the state read here, and read again once if it moved on.
+            for _ in range(2):
+                state, _channel = _split_state(thread.get("engine_state") if thread else None)
+                other = ({"state_at": thread.get("engine_state_at")}
+                         if thread and all(self._lanes()) else {})
+                # The shop wrote last, so the options of the bot's last reply no longer apply.
+                saved = self._save_state(psid, self._shop_reply(state, event.text, _joined(before)),
+                                         {}, _cleared_at(thread), **other)
+                if saved or not other:
+                    return
+                thread = self.store.get_thread(psid, with_state=True)
 
     def _comment(self, row: Mapping[str, Any], event: CommentEvent) -> str | None:
         handler = self._comment_handler()
@@ -1122,6 +1146,9 @@ class MessengerWorker:
         self._snapshot(psid, seen, mids, rows[-1]["sent_at"] if rows else None)
         if not rows:
             return "nothing"
+        elsewhere = self._route(thread, rows[-1])
+        if elsewhere is not None:
+            return elsewhere
         state, channel = _split_state(thread.get("engine_state"))
         kind = _kind(rows, channel, self._media_on())
         newest = rows[-1]
@@ -1143,7 +1170,7 @@ class MessengerWorker:
         keys = [row["mid"] for row in rows]
         if kind == "turn":
             with self._cap_lock:
-                reply_id = self.store.start_reply("messenger", psid, burst.newest_mid, keys)
+                reply_id = self._claim("messenger", psid, burst.newest_mid, keys)
                 if reply_id is None:
                     return "duplicate"
                 try:
@@ -1158,7 +1185,7 @@ class MessengerWorker:
                 LOGGER.info("messenger_burst psid=%s status=skipped_cap", mask_psid(psid))
                 return "skipped_cap"
         else:
-            reply_id = self.store.start_reply("notice", psid, burst.newest_mid, keys)
+            reply_id = self._claim("notice", psid, burst.newest_mid, keys)
             if reply_id is None:
                 return "duplicate"
         return self._answer(burst, reply_id, settings)
@@ -1197,8 +1224,8 @@ class MessengerWorker:
     def _close(self, channel: str, burst: _Burst, status: str, *, attention: str = "",
                error_text: str = "") -> str:
         """Record a burst the bot will not answer, once: the same messages never come back."""
-        reply_id = self.store.start_reply(channel, burst.psid, burst.newest_mid,
-                                          [row["mid"] for row in burst.rows])
+        reply_id = self._claim(channel, burst.psid, burst.newest_mid,
+                               [row["mid"] for row in burst.rows])
         if reply_id is None:
             return "duplicate"
         self._finish_reply(reply_id, _Reply(status=status, error_text=error_text))
@@ -1459,7 +1486,9 @@ class MessengerWorker:
                     return unsent, channel
                 whole = sent == len(rendered.messages)
                 return answered, (_reply_channel(rendered, result.public) if whole else {})
-        elif result.error_code in ACCOUNT_CODES:
+        elif result.error_code in ACCOUNT_CODES and self.lane == channels.EVERYONE:
+            # (A testers' release with a wrong key must not stop the bot for everyone: there it
+            # ends in the fallback below.)
             newly = self.store.pause_for_provider()
             LOGGER.warning("messenger_bot_paused reason=%s newly=%s", result.error_code, newly)
             reply.status, reply.attention = "paused_provider", "ai_provider"
@@ -1657,7 +1686,8 @@ class MessengerWorker:
         reply.graph(error)
         if error.token_dead:
             try:
-                self.store.mark_token(purpose, "broken", f"meta_code_{error.code}")
+                if self.lane == channels.EVERYONE:
+                    self.store.mark_token(purpose, "broken", f"meta_code_{error.code}")
             except Exception as failure:
                 LOGGER.warning("messenger_token_mark_failed purpose=%s error=%s", purpose,
                                _error_code(failure))
@@ -1881,21 +1911,73 @@ class MessengerWorker:
         return function(state, shop_text, customer_text=customer_text)
 
     def _save_state(self, psid: str, state: Mapping[str, Any] | None,
-                    channel: Mapping[str, Any] | None, cleared_at: Any = ANY_CONTEXT) -> None:
+                    channel: Mapping[str, Any] | None, cleared_at: Any = ANY_CONTEXT,
+                    **other: Any) -> bool:
         """Store the chat's state, unless its bot memory was cleared since ``cleared_at`` was
-        read with the state this one grew from (``MetaStore.save_engine_state``)."""
+        read with the state this one grew from (``MetaStore.save_engine_state``, which also
+        takes ``state_at``). Whether it was stored."""
         data = dict(state or {})
         data.pop(CHANNEL_KEY, None)
         if channel:
             data[CHANNEL_KEY] = dict(channel)
         try:
-            saved = self.store.save_engine_state(psid, data, cleared_at=cleared_at)
+            saved = self.store.save_engine_state(psid, data, cleared_at=cleared_at, **other)
         except ValueError:  # over the column's size: the engine's own part is what matters
             data.pop(CHANNEL_KEY, None)
-            saved = self.store.save_engine_state(psid, data, cleared_at=cleared_at)
-        if not saved and cleared_at is not ANY_CONTEXT:
+            saved = self.store.save_engine_state(psid, data, cleared_at=cleared_at, **other)
+        if not saved and cleared_at is not ANY_CONTEXT and not other:
             LOGGER.info("messenger_state_dropped psid=%s reason=context_cleared_or_no_chat",
                         mask_psid(psid))
+        return saved
+
+    # -- release channels (channels.py) ---------------------------------------------------------
+
+    def _lanes(self) -> tuple[bool, bool]:
+        """``MetaStore.lanes``; (False, False), one worker, where the store has none or they
+        cannot be read."""
+        read = getattr(self.store, "lanes", None)
+        if read is None:
+            return False, False
+        try:
+            return read()
+        except Exception as error:
+            LOGGER.warning("messenger_lanes_unreadable error=%s", _error_code(error))
+            return False, False
+
+    def _testers_own(self, thread: Mapping[str, Any] | None) -> bool:
+        """Whether the testers' worker answers this chat now."""
+        return bool(thread and thread.get("bot_tester")) and all(self._lanes())
+
+    def _route(self, thread: Mapping[str, Any], newest: Mapping[str, Any]) -> str | None:
+        """Why this lane leaves a burst alone, or None to answer it. A tester's chat is the
+        testers' worker's while it runs; a message it has not taken after TAKEOVER (it is
+        stuck) is answered here after all."""
+        if not self._testers_own(thread):
+            return None
+        stored = newest.get("stored_at")
+        if stored is not None and self.ctx.now() - stored >= TAKEOVER:
+            return None
+        if self.store.attempted(thread["psid"], newest["mid"]):
+            return "other_lane"
+        raise _Later(LANE_WAIT_SECONDS, "other_lane")
+
+    def _claim(self, channel: str, psid: str, mid: str, keys: Sequence[str]) -> int | None:
+        """Open the burst's reply attempt; None when it was handled already. A chat another
+        lane still holds is looked at again shortly."""
+        claim = getattr(self.store, "claim_reply", None)
+        if claim is None:  # a store without lanes (a test's double)
+            return self.store.start_reply(channel, psid, mid, keys)
+        reply_id = claim(channel, psid, mid, keys, ignore_app_ids=self.ignore_app_ids)
+        if reply_id == BUSY:
+            raise _Later(BUSY_RETRY_SECONDS, "busy")
+        return reply_id
+
+    def _hold_lane(self) -> bool:
+        return self._lane_lock is not None and self._lane_lock.hold()
+
+    def _release_lane(self) -> None:
+        if self._lane_lock is not None:
+            self._lane_lock.release()
 
     def _log_once(self, key: str, message: str, *args: Any) -> None:
         if key not in self._quiet_logged:
@@ -2073,6 +2155,7 @@ class MessengerWorker:
         self._turns = ThreadPoolExecutor(self.concurrent_turns, thread_name_prefix="messenger-turn")
         self._commands = ThreadPoolExecutor(1, thread_name_prefix="messenger-command")
         self._comments = ThreadPoolExecutor(1, thread_name_prefix="messenger-comment")
+        self._hold_lane()
         try:
             self.recover()
         except Exception as error:
@@ -2109,11 +2192,13 @@ class MessengerWorker:
                 executor.shutdown(wait=False, cancel_futures=True)
         self._flush_retries(force=True)
         self._threads = []
+        self._release_lane()  # last: until the turns are done this lane still counts
 
     def _inbox_loop(self) -> None:
         listener = None
         try:
             while not self._stop.is_set():
+                self._hold_lane()  # taken again after a database restart
                 if listener is None:
                     listener = self._listen()
                 try:
@@ -2228,7 +2313,8 @@ class MessengerWorker:
 # -- the process ---------------------------------------------------------------------------------
 
 
-def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+         worker_class: type[MessengerWorker] = MessengerWorker) -> int:
     """``python -m automotive.messenger_worker``: one process, no port. Everything comes from the
     environment and ``.env`` (``env`` replaces both, for tests). Refuses to start, naming the
     missing variables, when the worker's settings are incomplete; stops on SIGTERM or SIGINT
@@ -2252,7 +2338,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    ctx = build_context(settings, settings.database_url, application_name="garage-messenger")
+    name = ("garage-messenger" if worker_class.lane == channels.EVERYONE
+            else "garage-messenger-testers")
+    ctx = build_context(settings, settings.database_url, application_name=name)
     try:
         ctx.store.settings()
     except Exception as error:
@@ -2271,8 +2359,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     from automotive.media_reader import MediaReader
 
     key = Settings.from_env().openrouter_api_key
-    worker = MessengerWorker(ctx, engine, cost=estimated_cost(_model_name(engine)),
-                             media=MediaReader(key) if key else None)
+    worker = worker_class(ctx, engine, cost=estimated_cost(_model_name(engine)),
+                          media=MediaReader(key) if key else None)
+    LOGGER.info("messenger_worker_release lane=%s release=%s protocol=%d", worker.lane,
+                channels.release_sha() or "-", channels.PROTOCOL)
     LOGGER.info(
         "messenger_worker_starting app_id=%s graph=%s page_pin=%s public_url=%s data_dir=%s "
         "quiet_s=%s max_wait_s=%s turns=%d typing_s=%s send_timeout_s=%s inbox=listen+poll_%ss "

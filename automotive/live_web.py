@@ -113,8 +113,11 @@ class LiveRecorder:
 
     def __init__(self, store: LiveStore, *, retention_days: int = 30,
                  shop_phone: Callable[[], str] | None = None,
-                 clock: Callable[[], float] = time.monotonic, start: bool = True) -> None:
+                 clock: Callable[[], float] = time.monotonic, start: bool = True,
+                 prune: bool = True) -> None:
         self.store = store
+        # False on the testers' copy of the site: the alarms' retention is one process's job.
+        self.prunes = prune
         self.retention_days = max(1, int(retention_days))
         self.shop_phone = shop_phone or (lambda: "")
         self._clock = clock
@@ -158,7 +161,7 @@ class LiveRecorder:
             if now >= next_refresh:
                 next_refresh = now + MUTE_REFRESH_SECONDS
                 self.refresh()
-            if now >= next_prune:
+            if self.prunes and now >= next_prune:
                 next_prune = now + PRUNE_SECONDS
                 self._prune()
             if item is not None:

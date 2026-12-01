@@ -22,6 +22,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from automotive import channels
 from automotive.site_content import localized
 from automotive.site_strings import STRINGS
 
@@ -222,6 +223,9 @@ class Pages:
         self.environment.filters["num"] = _number
         self.environment.filters["tel"] = _tel
         self.environment.globals["asset"] = self.assets.url
+        # The testers' copy of the site says so on every page (partials/testers_ribbon.html).
+        self.environment.globals["testers_release"] = (
+            channels.release_sha()[:7] if channels.channel() == channels.TESTERS else None)
 
     def render(self, template: str, request: Request, **context: Any) -> Response:
         html = self.environment.get_template(template).render(**context)

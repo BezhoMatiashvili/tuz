@@ -27,7 +27,7 @@ from typing import Any
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from automotive import media_text
+from automotive import channels, media_text
 from automotive.meta_crypto import PURPOSES, TokenCipher, TokenCipherError
 from automotive.meta_db import MetaDatabase
 
@@ -81,6 +81,11 @@ THREAD_COLUMNS = ("psid", "page_id", "customer_name", "conversation_id", "bot_en
                   "last_customer_at", "last_shop_at", "last_bot_at", "needs_attention",
                   "attention_reason",
                   "engine_state_at", "context_cleared_at", "updated_at", "version")
+# claim_reply: another attempt may still answer these words, so look at the chat again shortly.
+BUSY = "busy"
+# An attempt older than this no longer holds its chat's other messages up: a turn takes at most
+# 60 s plus its sends.
+CLAIM_SECONDS = 180
 # save_engine_state's default: store the state whatever the chat's context_cleared_at is.
 ANY_CONTEXT: Any = object()
 
@@ -330,6 +335,50 @@ def forget_comments(conn: Any, psid: str) -> int | None:
                  (sorted(forgotten_key(subject) for subject in subjects),))
     return conn.execute("DELETE FROM garage.meta_comments WHERE comment_id = ANY(%s::text[])",
                         ([row["comment_id"] for row in rows],)).rowcount
+
+
+def _unanswered(conn: Any, psid: str, ignore_app_ids: Sequence[str]) -> list[dict]:
+    """``MetaStore.unanswered_customer_messages`` on a connection already open."""
+    return conn.execute(sql.SQL(
+        "WITH last_answer AS (SELECT sent_at, message_id FROM garage.messenger_messages "
+        "WHERE psid = %(psid)s AND sender <> 'customer' "
+        "AND NOT (sender = 'shop' AND app_id = ANY(%(ignored)s::text[])) "
+        "ORDER BY sent_at DESC, message_id DESC LIMIT 1) "
+        "SELECT {} FROM garage.messenger_messages m "
+        "WHERE m.psid = %(psid)s AND m.sender = 'customer' AND NOT EXISTS ("
+        "SELECT 1 FROM last_answer a WHERE (m.sent_at, m.message_id) "
+        "<= (a.sent_at, a.message_id)) AND NOT EXISTS ("
+        "SELECT 1 FROM garage.messenger_threads t WHERE t.psid = m.psid "
+        "AND m.sent_at <= t.context_cleared_at) ORDER BY m.sent_at, m.message_id")
+        .format(_columns(*MESSAGE_NAMES, prefix="m")),
+        {"psid": psid, "ignored": [str(app) for app in ignore_app_ids]}).fetchall()
+
+
+def _open_reply(conn: Any, channel: str, psid: str | None, trigger_key: str,
+                keys: list[str]) -> int | None:
+    row = conn.execute(
+        "INSERT INTO garage.messenger_replies (channel, psid, trigger_key, trigger_keys, "
+        "status) VALUES (%s, %s, %s, %s::text[], 'pending') "
+        "ON CONFLICT (channel, trigger_key) DO NOTHING RETURNING reply_id",
+        (channel, psid, trigger_key, keys)).fetchone()
+    return row["reply_id"] if row else None
+
+
+def _attempted(conn: Any, psid: str, mid: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM garage.messenger_replies WHERE psid = %(psid)s "
+        "AND channel IN ('messenger', 'notice') "
+        "AND (trigger_key = %(mid)s OR %(mid)s = ANY(trigger_keys)) LIMIT 1",
+        {"psid": psid, "mid": mid}).fetchone() is not None
+
+
+def _lanes(conn: Any) -> tuple[bool, bool]:
+    held = {int(row["objid"]) for row in conn.execute(
+        "SELECT objid::bigint AS objid FROM pg_locks WHERE locktype = 'advisory' AND granted "
+        "AND objsubid = 2 AND classid = %s::bigint::oid AND database = "
+        "(SELECT oid FROM pg_database WHERE datname = current_database())",
+        (channels.LOCK_SPACE,))}
+    return channels.LANE_AWARE in held, channels.TESTERS_ALIVE in held
 
 
 class MetaStore:
@@ -874,25 +923,29 @@ class MetaStore:
         return row
 
     def save_engine_state(self, psid: str, state: Mapping[str, Any] | None, *,
-                          cleared_at: Any = ANY_CONTEXT) -> bool:
+                          cleared_at: Any = ANY_CONTEXT, state_at: Any = ANY_CONTEXT) -> bool:
         """Persist the engine's per-chat state after a turn (worker login).
 
         ``cleared_at``: the chat's ``context_cleared_at`` as the caller read it together with the
         state this one was built from (None for a chat never cleared). The state is then stored
         only while that value still stands: a chat cleared meanwhile keeps its empty memory, and
-        the answer is False."""
+        the answer is False. ``state_at``: likewise the chat's ``engine_state_at``, so that a
+        state the other lane saved meanwhile is not overwritten."""
         value = None
         if state is not None:
             if len(json.dumps(state, ensure_ascii=False).encode("utf-8")) > MAX_ENGINE_STATE_BYTES:
                 raise ValueError("The engine state is larger than 256 KiB")
             value = Jsonb(dict(state))
         unchecked = cleared_at is ANY_CONTEXT
+        any_state = state_at is ANY_CONTEXT
         with self.db.transaction() as conn:
             row = conn.execute(
                 "UPDATE garage.messenger_threads SET engine_state = %s, engine_state_at = now(), "
                 "updated_at = now() WHERE psid = %s AND (%s::boolean "
-                "OR context_cleared_at IS NOT DISTINCT FROM %s::timestamptz) RETURNING psid",
-                (value, psid, unchecked, None if unchecked else cleared_at)).fetchone()
+                "OR context_cleared_at IS NOT DISTINCT FROM %s::timestamptz) AND (%s::boolean "
+                "OR engine_state_at IS NOT DISTINCT FROM %s::timestamptz) RETURNING psid",
+                (value, psid, unchecked, None if unchecked else cleared_at,
+                 any_state, None if any_state else state_at)).fetchone()
         return row is not None
 
     def flag_attention(self, psid: str, reason: str, *, needs: bool = True, actor: Any = None,
@@ -1147,19 +1200,7 @@ class MetaStore:
         through the worker's echo handling, which applies the same cutoff.)
         """
         with self.db.transaction() as conn:
-            return conn.execute(sql.SQL(
-                "WITH last_answer AS (SELECT sent_at, message_id FROM garage.messenger_messages "
-                "WHERE psid = %(psid)s AND sender <> 'customer' "
-                "AND NOT (sender = 'shop' AND app_id = ANY(%(ignored)s::text[])) "
-                "ORDER BY sent_at DESC, message_id DESC LIMIT 1) "
-                "SELECT {} FROM garage.messenger_messages m "
-                "WHERE m.psid = %(psid)s AND m.sender = 'customer' AND NOT EXISTS ("
-                "SELECT 1 FROM last_answer a WHERE (m.sent_at, m.message_id) "
-                "<= (a.sent_at, a.message_id)) AND NOT EXISTS ("
-                "SELECT 1 FROM garage.messenger_threads t WHERE t.psid = m.psid "
-                "AND m.sent_at <= t.context_cleared_at) ORDER BY m.sent_at, m.message_id")
-                .format(_columns(*MESSAGE_NAMES, prefix="m")),
-                {"psid": psid, "ignored": [str(app) for app in ignore_app_ids]}).fetchall()
+            return _unanswered(conn, psid, ignore_app_ids)
 
     def last_page_message_at(self, psid: str) -> datetime | None:
         """When the page (bot or shop) last wrote in this chat."""
@@ -1181,12 +1222,61 @@ class MetaStore:
             raise ValueError("trigger_key must be 1-200 characters")
         keys = [str(key)[:200] for key in trigger_keys][:100]
         with self.db.transaction() as conn:
-            row = conn.execute(
-                "INSERT INTO garage.messenger_replies (channel, psid, trigger_key, trigger_keys, "
-                "status) VALUES (%s, %s, %s, %s::text[], 'pending') "
-                "ON CONFLICT (channel, trigger_key) DO NOTHING RETURNING reply_id",
-                (channel, psid, trigger_key, keys)).fetchone()
-        return row["reply_id"] if row else None
+            return _open_reply(conn, channel, psid, trigger_key, keys)
+
+    # -- release channels (channels.py) -----------------------------------------------------------
+
+    def claim_reply(self, channel: str, psid: str, trigger_key: str,
+                    trigger_keys: Sequence[str] = (), *,
+                    ignore_app_ids: Sequence[str] = ()) -> int | str | None:
+        """``start_reply`` for a customer's burst, safe against the other lane (worker): a reply
+        id, None when these words were handled already, or ``BUSY`` when another attempt may
+        still answer them. Without a testers' worker it is ``start_reply``.
+
+        The chat's row is locked first, so two lanes claiming for one chat take turns. Their
+        trigger keys may differ (one read more messages than the other), and so may the reply
+        channel, which ``start_reply``'s unique key would let through."""
+        if channel not in ("messenger", "notice"):
+            raise ValueError("A burst is claimed as messenger or notice")
+        _digits(psid, "psid")
+        keys = [str(key)[:200] for key in trigger_keys][:100]
+        with self.db.transaction() as conn:
+            conn.execute("SELECT 1 FROM garage.messenger_threads WHERE psid = %s "
+                         "FOR NO KEY UPDATE", (psid,))
+            if _lanes(conn)[1]:
+                if _attempted(conn, psid, trigger_key):
+                    return None
+                if conn.execute(
+                        "SELECT 1 FROM garage.messenger_replies WHERE psid = %s "
+                        "AND channel IN ('messenger', 'notice') AND status = 'pending' "
+                        "AND started_at > now() - make_interval(secs => %s) LIMIT 1",
+                        (psid, CLAIM_SECONDS)).fetchone():
+                    return BUSY
+                waiting = {row["mid"] for row in _unanswered(conn, psid, ignore_app_ids)}
+                if not waiting.issuperset(keys):
+                    return BUSY
+            return _open_reply(conn, channel, psid, trigger_key, keys)
+
+    def lanes(self) -> tuple[bool, bool]:
+        """(a main worker that leaves testers' chats runs, a testers' worker runs)."""
+        with self.db.transaction() as conn:
+            return _lanes(conn)
+
+    def lane_lock(self, key: int) -> channels.LaneLock:
+        return channels.LaneLock(self.db.connect, key)
+
+    def attempted(self, psid: str, mid: str) -> bool:
+        """Whether a burst holding this message was claimed (worker)."""
+        with self.db.transaction() as conn:
+            return _attempted(conn, psid, mid)
+
+    def sent_by_bot(self, mid: str) -> bool:
+        """Whether a reply attempt of the last day sent this mid (worker): the other lane's
+        sends are not in this process's memory."""
+        with self.db.transaction() as conn:
+            return conn.execute(
+                "SELECT 1 FROM garage.messenger_replies WHERE started_at > now() - interval "
+                "'1 day' AND %s = ANY(sent_mids) LIMIT 1", (mid,)).fetchone() is not None
 
     def add_sent_mid(self, reply_id: int, mid: str) -> bool:
         """Record one delivered part as soon as Meta returns its mid (worker)."""

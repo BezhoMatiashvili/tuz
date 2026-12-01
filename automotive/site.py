@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from automotive import channels
 from automotive.live_store import LiveStore
 from automotive.live_web import LiveRecorder
 from automotive.media_reader import MediaReader
@@ -139,7 +140,8 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
             recorder = LiveRecorder(
                 live_store,
                 retention_days=int(getattr(settings, "site_chat_log_retention_days", 30) or 30),
-                shop_phone=lambda: _shop_phone(content))
+                shop_phone=lambda: _shop_phone(content),
+                prune=channels.channel() == channels.EVERYONE)
         try:
             chat = build_public_chat(
                 settings, chat_service, repository, vin_service, catalog_store,
@@ -186,6 +188,13 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
     app.include_router(build_meta_admin_router(settings, **overrides.get("meta", {})))
     app.include_router(build_meta_activity_router(settings, **overrides.get("meta_activity", {})))
     app.include_router(build_live_router(live_store))
+
+    @app.get("/api/v1/operator/release", include_in_schema=False)
+    def release() -> dict:
+        """What this process runs, for the server's release checks (site_guard lets only a
+        direct loopback caller reach it)."""
+        return {"release": channels.release_sha(), "channel": channels.channel(),
+                "protocol": channels.PROTOCOL, "catalog_loaded": catalog_store.loaded}
 
     @app.exception_handler(SiteDatabaseNotConfigured)
     async def site_database_missing(request: Request,
