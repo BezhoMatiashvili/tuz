@@ -55,7 +55,7 @@ from psycopg.rows import dict_row
 
 from automotive.media_reader import Reading
 from automotive.messenger_engine import EngineResult, clean_state
-from automotive.messenger_render import bot_switched_text
+from automotive.messenger_render import WELCOME_TEXTS, bot_switched_text
 from automotive.messenger_worker import JOB_NAMES, MessengerWorker
 from automotive.meta_config import GRAPH_HOST, SUBSCRIBED_FIELDS, WEBHOOK_PATH, MetaSettings
 from automotive.meta_context import build_context
@@ -70,6 +70,7 @@ ADMIN_URL = os.getenv("WAREHOUSE_TEST_ADMIN_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
 ROLES_SQL = (ROOT / "ops/sql/provision_automotive_roles.sql").read_text(encoding="utf-8")
 VERSION = "v26.0"
+WELCOME_TEXT = WELCOME_TEXTS["ka"]
 APP, PAGE = "1234567890123", "61595318832800"
 PSID, ADMIN_PSID, COMMENTER = "7000000000001234", "7000000000009999", "7000000000004321"
 AUTHOR = "5550000000000001"  # the commenter as the feed names them (not a page-scoped id)
@@ -698,8 +699,9 @@ class MessengerEndToEndTests(unittest.TestCase):
         reply = self.wait_reply("messenger", "m_c1")
         self.assertEqual(
             (reply["status"], reply["engine_status"], reply["sent_mids"], reply["cost_usd"]),
-            ("sent", "OK", ["m_e2e_1"], 0.0123))
-        (sent,) = self.graph.sends()
+            ("sent", "OK", ["m_e2e_1", "m_e2e_2"], 0.0123))
+        greeting, sent = self.graph.sends()
+        self.assertEqual(greeting["message"], {"text": WELCOME_TEXT})
         self.assertEqual((sent["recipient"], sent["message"], sent["messaging_type"]),
                          ({"id": PSID}, {"text": ANSWER}, "RESPONSE"))
         self.assertEqual(self.graph.actions(PSID), ["mark_seen", "typing_on"])
@@ -712,19 +714,19 @@ class MessengerEndToEndTests(unittest.TestCase):
         self.assertEqual(self.post(body).status_code, 200)
         # Meta's echo of the bot's own message is the bot's, never the shop's or a new turn.
         self.assertEqual(self.post(self.body(self.echo(
-            ANSWER, mid="m_e2e_1", psid=PSID, app_id=APP))).status_code, 200)
+            ANSWER, mid="m_e2e_2", psid=PSID, app_id=APP))).status_code, 200)
         self.assertEqual(self.wait_outcomes(2), ["stored", "duplicate"])
         self.assertEqual([tuple(row.values()) for row in self.rows(
             "SELECT mid, sender, body, app_id FROM garage.messenger_messages "
             "ORDER BY message_id")],
             [("m_c1", "customer", "Camry 2015-ის წინა ხუნდები გაქვთ?", ""),
-             ("m_e2e_1", "bot", ANSWER, APP)])
-        self.assertEqual(len(self.graph.sends()), 1)
+             ("m_e2e_1", "bot", WELCOME_TEXT, APP), ("m_e2e_2", "bot", ANSWER, APP)])
+        self.assertEqual(len(self.graph.sends()), 2)
         self.assertEqual(self.site.turns_today(), 1)
         state = self.rows("SELECT engine_state FROM garage.messenger_threads")[0]["engine_state"]
         self.assertEqual(state["history"][-1]["answer"], ANSWER)
         # The log names the chat by its last four digits only (the cleanup checks the rest).
-        self.assertIn("messenger_reply psid=…1234 kind=turn status=sent parts=1 engine=OK",
+        self.assertIn("messenger_reply psid=…1234 kind=turn status=sent parts=2 engine=OK",
                       "\n".join(self.logs.lines))
 
     def test_with_the_bot_switch_off_nothing_is_sent(self):
@@ -756,7 +758,7 @@ class MessengerEndToEndTests(unittest.TestCase):
         # The customer's next message, written now, is answered: once.
         self.say("Prius 2012-ზე", mid="m_now")
         self.assertEqual(self.wait_reply("messenger", "m_now")["status"], "sent")
-        self.assertEqual(len(self.graph.sends(psid=PSID)), 1)
+        self.assertEqual(len(self.graph.sends(psid=PSID)), 2)  # the greeting and the answer
         self.assertEqual(self.rows("SELECT status FROM garage.messenger_replies "
                                    "WHERE trigger_key = 'm_backlog'"),
                          [{"status": "skipped_off"}])

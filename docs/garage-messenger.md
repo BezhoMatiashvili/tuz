@@ -445,6 +445,12 @@ on their own.
 
 ### What a customer receives
 
+- **A greeting first.** The bot's first reply of a conversation starts with the shop's
+  greeting as its own message (`WELCOME_TEXTS` in `automotive/messenger_render.py`), in the
+  language of the reply that follows: Georgian, English or Russian. A conversation is new
+  when the page has never written in the chat, after more than 24 hours of silence, or after
+  Clear bot memory. A chat the staff or Meta's Auto reply wrote in within that time is not
+  greeted.
 - **The answer.** It is split at sentence or line breaks into messages of at most 2,000
   characters. It follows the customer's language.
 - **Parts.** Up to 5 parts appear as lines with their names, brands, SAP codes, prices and

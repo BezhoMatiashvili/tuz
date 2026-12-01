@@ -40,6 +40,7 @@ from automotive.messenger_engine import EngineResult, MessengerConversations, Me
 from automotive.messenger_events import message_key
 from automotive.messenger_render import (
     TEXTS,
+    WELCOME_TEXTS,
     bot_failed_text,
     bot_help_text,
     bot_on_refused_text,
@@ -106,6 +107,7 @@ PAGE, OTHER_PAGE = "61595318832800", "61500000000009"
 PSID, OTHER, ADMIN_PSID = "7000000000001234", "7000000000005678", "7000000000009999"
 PAGE_TOKEN, SEND_TOKEN = "EAApageFixtureToken000003", "EAAsendOnlyFixtureToken0005"
 PHONE = "596 33 33 74"
+WELCOME_TEXT = WELCOME_TEXTS["ka"]
 SETTINGS = MetaSettings(app_id=APP, app_secret="s" * 32, verify_token="v" * 40,
                         token_key=b"k" * 32, public_url="https://hook.example")
 START = datetime(2026, 11, 11, 10, 0, tzinfo=UTC)  # 14:00 in Tbilisi
@@ -403,6 +405,11 @@ class FakeStore:
         self._hit("messages")
         return [dict(row) for row in self._ordered(psid)[-limit:]]
 
+    def last_page_message_at(self, psid) -> datetime | None:
+        self._hit("last_page_message_at")
+        return max((row["sent_at"] for row in self._ordered(psid) if row["sender"] != "customer"),
+                   default=None)
+
     def unanswered_customer_messages(self, psid, *, ignore_app_ids=()) -> list[dict]:
         self._hit("unanswered_customer_messages")
         rows = self._ordered(psid)
@@ -695,8 +702,13 @@ def cancelled(call: dict) -> EngineResult:
 
 class WorkerCase(unittest.TestCase):
     typing_seconds = 15.0
+    welcomes = False  # WelcomeTests switches the greeting on; elsewhere it is left out
 
     def setUp(self) -> None:
+        if not self.welcomes:
+            patcher = mock.patch.object(MessengerWorker, "_new_conversation", return_value=False)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.clock = Clock()
         self.store = FakeStore(self.clock)
         self.graph = FakeGraph(self.store)
@@ -764,6 +776,82 @@ class WorkerCase(unittest.TestCase):
 
     def state(self, psid: str = PSID) -> dict:
         return self.store.threads[psid]["engine_state"]
+
+
+class WelcomeTests(WorkerCase):
+    welcomes = True
+
+    def sent_by_turn(self, text: str = "ხუნდები გაქვთ?", **options) -> list[str]:
+        before = len(self.graph.texts())
+        self.turn(text, **options)
+        return self.graph.texts()[before:]
+
+    def test_the_greeting_goes_before_the_first_reply_only(self):
+        self.assertEqual(self.sent_by_turn(), [WELCOME_TEXT, ANSWER])
+        self.clock.advance(23 * 3600)
+        self.assertEqual(self.sent_by_turn(), [ANSWER])
+
+    def test_the_greeting_speaks_the_language_of_the_reply(self):
+        # The model's choice, not the letters: "gamarjoba" is Georgian, and a Russian reply
+        # reports "en" outside its memory.
+        def replying(spoken: str, reported: str):
+            def build(call):
+                result = ok(language=reported)(call)
+                result.state["memory"]["language"] = spoken
+                return result
+            return build
+
+        for said, spoken, reported in (("gamarjoba", "ka", "ka"),
+                                       ("Do you have brake pads?", "en", "en"),
+                                       ("Есть колодки?", "ru", "en")):
+            with self.subTest(spoken):
+                self.engine.results = [replying(spoken, reported)]
+                self.assertEqual(self.sent_by_turn(said), [WELCOME_TEXTS[spoken], ANSWER])
+                self.clock.advance(25 * 3600)
+
+    def test_a_day_of_silence_starts_a_new_conversation(self):
+        self.sent_by_turn()
+        self.clock.advance(25 * 3600)
+        self.say("გამარჯობა")
+        self.assertEqual(self.sent_by_turn(), [WELCOME_TEXT, ANSWER])  # two messages, one hello
+
+    def test_old_unanswered_messages_do_not_hide_the_silence(self):
+        self.sent_by_turn()
+        self.store.set_bot(False, "boss")
+        self.assertEqual(self.sent_by_turn("ზეთი გაქვთ?"), [])
+        self.clock.advance(25 * 3600)
+        self.store.set_bot(True, "boss")
+        self.clock.advance(1)
+        self.assertEqual(self.sent_by_turn(), [WELCOME_TEXT, ANSWER])
+
+    def test_a_chat_the_shop_is_answering_is_not_greeted(self):
+        self.shop("გისმენთ")
+        self.pump()
+        self.clock.advance(3600)
+        self.assertEqual(self.sent_by_turn(), [ANSWER])
+
+    def test_a_first_message_without_words_is_greeted_too(self):
+        self.assertEqual(self.sent_by_turn("", sticker=True),
+                         [WELCOME_TEXT, media_only_text("ka")])
+
+    def test_cleared_bot_memory_starts_a_new_conversation(self):
+        self.sent_by_turn()
+        self.store.threads[PSID]["bot_tester"] = True
+        self.clock.advance(60)
+        self.assertIsNotNone(self.store.clear_context(PSID, "boss"))
+        self.clock.advance(60)
+        self.assertEqual(self.sent_by_turn(), [WELCOME_TEXT, ANSWER])
+
+    def test_a_refused_answer_after_the_greeting_is_kept_as_unsent(self):
+        self.graph.errors["send_message"] = [
+            None, GraphError(500, 2, None, "OAuthException", "down")]
+        mid, _ = self.turn("Camry 2015 ხუნდები")
+        row = self.reply(mid)
+        self.assertEqual((row["status"], row["sent_mids"]), ("failed", ["m_bot_1"]))
+        self.assertEqual(self.state()["history"],
+                         [{"question": "Camry 2015 ხუნდები", "answer": "", "shown": []}])
+        self.clock.advance(60)
+        self.assertEqual(self.sent_by_turn(), [ANSWER])  # no second greeting
 
 
 class BurstTests(WorkerCase):
@@ -2082,11 +2170,11 @@ class RuntimeTests(unittest.TestCase):
                                        "timestamp": ms(datetime.now(UTC)),
                                        "message": {"mid": "m_live", "text": "ხუნდები"}})
             deadline = time.monotonic() + 5
-            while not graph.sends() and time.monotonic() < deadline:
+            while len(graph.sends()) < 2 and time.monotonic() < deadline:
                 time.sleep(0.02)
         finally:
             worker.stop(timeout=5)
-        self.assertEqual(len(graph.sends()), 1)
+        self.assertEqual(len(graph.sends()), 2)  # the greeting and the answer
         self.assertEqual(store.inbox[0]["outcome"], "stored")
         self.assertEqual([row["status"] for row in store.reply_rows], ["sent"])
         self.assertEqual({row["job"] for row in store.runs}, set(JOB_NAMES))
@@ -2288,11 +2376,12 @@ class WorkerDatabaseTests(unittest.TestCase):
         self.assertEqual(self.burst(), {PSID: "sent"})
         self.assertEqual([tuple(row) for row in self.sql(
             "SELECT mid, sender, body, app_id FROM garage.messenger_messages ORDER BY message_id")],
-            [(mid, "customer", "Camry 2015 ხუნდები", ""), ("m_bot_1", "bot", ANSWER, APP)])
+            [(mid, "customer", "Camry 2015 ხუნდები", ""), ("m_bot_1", "bot", WELCOME_TEXT, APP),
+             ("m_bot_2", "bot", ANSWER, APP)])
         self.assertEqual(tuple(self.sql(
             "SELECT channel, status, engine_status, sent_mids, usage, trigger_key "
             "FROM garage.messenger_replies")[0]),
-            ("messenger", "sent", "OK", ["m_bot_1"], USAGE, mid))
+            ("messenger", "sent", "OK", ["m_bot_1", "m_bot_2"], USAGE, mid))
         state = self.sql("SELECT engine_state FROM garage.messenger_threads")[0][0]
         self.assertEqual(state[CHANNEL_KEY], {"options": [], "numbered": False})
         self.assertEqual(self.sql("SELECT outcome FROM garage.meta_inbox")[0][0], "stored")
@@ -2346,7 +2435,7 @@ class WorkerDatabaseTests(unittest.TestCase):
             ("messenger", "sent"), ("messenger", "skipped_cap"), ("notice", "sent"),
             ("messenger", "skipped_cap")])
         self.assertEqual(rows[2][2], f"cap:{PSID}:{datetime.now(TBILISI).date().isoformat()}")
-        self.assertEqual(len(self.graph.sends()), 2)
+        self.assertEqual(len(self.graph.sends()), 3)  # greeting, answer, notice
         self.assertEqual(self.site.counts_today()["turns"], 1)
         self.assertEqual(self.site.get_thread(PSID)["attention_reason"], "daily_cap")
 
@@ -2374,7 +2463,7 @@ class WorkerDatabaseTests(unittest.TestCase):
         self.assertEqual(restarted.recover(), 1)
         self.assertEqual(self.burst(restarted), {PSID: "sent"})
         self.assertEqual(self.worker.run_burst(PSID), "nothing")
-        self.assertEqual(len(self.graph.sends()), 1)
+        self.assertEqual(len(self.graph.sends()), 2)  # the greeting and the answer
 
     def test_jobs_record_their_runs_with_the_worker_login(self):
         # Comments past the retention period go with the daily purge too (meta_comments).

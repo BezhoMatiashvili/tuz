@@ -36,6 +36,22 @@ MORE_PAYLOAD = "MORE"
 CURRENCY = "₾"
 NBSP = " "
 AVAILABILITY = ("in_stock", "soon", "unavailable", "unknown")
+# Sent before the bot's first reply of a conversation, in that reply's language. The Georgian is
+# the owner's own words; the English and Russian follow it, the assistant's other two languages.
+WELCOME_TEXTS = {
+    "ka": ("გამარჯობა! 👋\n"
+           "მოგესალმებით Garage 1886-ში!\n\n"
+           "მე ვარ Garage 1886-ის ვირტუალური ასისტენტი 🤖 და სიამოვნებით დაგეხმარებით "
+           "თქვენთვის საჭირო ინფორმაციის მიღებაში."),
+    "en": ("Hello! 👋\n"
+           "Welcome to Garage 1886!\n\n"
+           "I am the virtual assistant of Garage 1886 🤖 and I will be happy to help you get "
+           "the information you need."),
+    "ru": ("Здравствуйте! 👋\n"
+           "Добро пожаловать в Garage 1886!\n\n"
+           "Я виртуальный ассистент Garage 1886 🤖 и с удовольствием помогу вам получить "
+           "нужную информацию."),
+}
 
 # The channel's own words. Georgian is the shop's language and the default. Sentences have no
 # em-dashes (the site's copy rule); the part lines use them only as separators.

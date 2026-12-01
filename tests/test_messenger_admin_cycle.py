@@ -52,7 +52,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 
-from automotive.messenger_render import bot_switched_text
+from automotive.messenger_render import WELCOME_TEXTS, bot_switched_text
 from automotive.messenger_worker import JOB_NAMES, MessengerWorker
 from automotive.meta_config import REQUIRED_SCOPES, SUBSCRIBED_FIELDS, WEBHOOK_PATH, MetaSettings
 from automotive.meta_context import build_context
@@ -70,6 +70,7 @@ APP, PAGE, PSID, ADMIN_PSID = e2e.APP, e2e.PAGE, e2e.PSID, e2e.ADMIN_PSID
 OTHER_PSID = "7000000000005678"  # another customer, who types the admin's words
 OWNER = "4400000000000001"  # the owner's Facebook login, whose token Connect keeps as well
 PAGE_NAME = "Garage • ფარეხი 1886"
+WELCOME_TEXT = WELCOME_TEXTS["ka"]
 # Made for this run only, like the harness's page token; not a credential anywhere.
 USER_TOKEN = "EAAe2eUserToken" + uuid.uuid4().hex
 ANSWER = {"text": e2e.ANSWER}  # the scripted engine's answer, as the Send API carries it
@@ -281,9 +282,11 @@ class AdminSwitchCycleTests(FacebookCase):
                 for call in calls if call.method == "POST" and call.path == f"{PAGE}/messages"]
 
     @staticmethod
-    def answered(psid: str) -> list[tuple[str, Any]]:
-        """The Send API calls of one answer to ``psid``: seen, typing, the answer itself."""
-        return [(psid, "mark_seen"), (psid, "typing_on"), (psid, ANSWER)]
+    def answered(psid: str, *, greeted: bool = False) -> list[tuple[str, Any]]:
+        """The Send API calls of one answer to ``psid``: seen, typing, the greeting when the
+        answer opens a conversation, the answer itself."""
+        greeting = [(psid, {"text": WELCOME_TEXT})] if greeted else []
+        return [(psid, "mark_seen"), (psid, "typing_on"), *greeting, (psid, ANSWER)]
 
     # -- Meta's side ---------------------------------------------------------------------------
 
@@ -422,13 +425,15 @@ class AdminSwitchCycleTests(FacebookCase):
         b = await self.say("Prius 2012-ის ზეთის ფილტრი გაქვთ?", after=enabled_at)
         reply = await self.reply("messenger", b)
         self.assertEqual((reply["status"], reply["engine_status"], len(reply["sent_mids"])),
-                         ("sent", "OK", 1))
-        self.assertEqual(self.sent_since(mark), self.answered(PSID))  # one answer, to them only
+                         ("sent", "OK", 2))
+        # one answer, greeted, to them only
+        self.assertEqual(self.sent_since(mark), self.answered(PSID, greeted=True))
         self.assertEqual(len(self.engine.calls), turns + 1)
         # The turn reads A along with B; A itself is never answered on its own.
         self.assertTrue(self.engine.calls[-1]["text"].endswith(words[b]))
         self.assertEqual((await self.reply("messenger", a))["status"], "skipped_off")
         self.assertEqual(await self.chat(PSID), [("customer", words[a]), ("customer", words[b]),
+                                                 ("bot", WELCOME_TEXT),
                                                  ("bot", e2e.ANSWER)])
 
         # 4. The admin turns it off (Turn the bot off).
@@ -461,7 +466,7 @@ class AdminSwitchCycleTests(FacebookCase):
         mark = self.mark()
         hello = await self.say("გამარჯობა", psid=ADMIN_PSID)
         self.assertEqual((await self.reply("messenger", hello))["status"], "sent")
-        self.assertEqual(self.sent_since(mark), self.answered(ADMIN_PSID))
+        self.assertEqual(self.sent_since(mark), self.answered(ADMIN_PSID, greeted=True))
         response = await self.fb("GET", f"/threads/{ADMIN_PSID}")
         thread = response.json()["thread"]
         self.assertIs(thread["is_admin"], False)
@@ -515,7 +520,7 @@ class AdminSwitchCycleTests(FacebookCase):
         mark, turns = self.mark(), len(self.engine.calls)
         wrong_off = await self.say("#bot off", psid=OTHER_PSID, after=enabled_phone)
         self.assertEqual((await self.reply("messenger", wrong_off))["status"], "sent")
-        self.assertEqual(self.sent_since(mark), self.answered(OTHER_PSID))
+        self.assertEqual(self.sent_since(mark), self.answered(OTHER_PSID, greeted=True))
         self.assertEqual(len(self.engine.calls), turns + 1)
         self.assertEqual(await self.switches(), phone_on)
 
@@ -562,12 +567,13 @@ class AdminSwitchCycleTests(FacebookCase):
         # The chats as the admin reads them: each switched-on moment answered once, nothing
         # written while the bot was off ever answered on its own.
         self.assertEqual(await self.chat(PSID), [
-            ("customer", words[a]), ("customer", words[b]), ("bot", e2e.ANSWER),
+            ("customer", words[a]), ("customer", words[b]), ("bot", WELCOME_TEXT),
+            ("bot", e2e.ANSWER),
             ("customer", words[c]), ("customer", words[d]), ("bot", e2e.ANSWER),
             ("customer", words[e]), ("customer", words[f]), ("bot", e2e.ANSWER),
             ("customer", words[g])])
         self.assertEqual(await self.chat(ADMIN_PSID), [
-            ("customer", words[hello]), ("bot", e2e.ANSWER),
+            ("customer", words[hello]), ("bot", WELCOME_TEXT), ("bot", e2e.ANSWER),
             ("customer", "#bot off"), ("bot", bot_switched_text("ka", False)),
             ("customer", "#bot on"), ("bot", bot_switched_text("ka", True))])
         # The engine ran for the five answered messages only, and the switches never called Meta.

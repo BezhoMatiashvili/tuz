@@ -359,6 +359,15 @@ class EngineTurnTests(unittest.TestCase):
         later = self.engine(Script(joined)).respond(result.unsent_state, "ხუნდები მინდა")
         self.assertEqual(later.status, "ok")
 
+    def test_a_russian_turn_keeps_its_language_in_the_memory(self):
+        # The worker picks the greeting by it: the result's own language says "en" for Russian.
+        engine = self.engine(Script(done(reply="Здравствуйте! Напишите, какая деталь нужна.",
+                                         language="ru",
+                                         suggestions=[option("Колодки", "brake pads")])))
+        result = engine.respond(None, "Здравствуйте")
+        self.assertEqual((result.status, result.language, result.state["memory"]["language"]),
+                         ("ok", "en", "ru"))
+
     def test_the_shops_reply_is_in_the_next_turns_view(self):
         state = record_shop_reply(None, "დიახ, გვაქვს. რომელი მანქანისთვის?",
                                   customer_text="ხუნდები გაქვთ?")

@@ -52,6 +52,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_for_futures
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -75,6 +76,7 @@ from automotive.messenger_events import (
 )
 from automotive.messenger_render import (
     MORE_PAYLOAD,
+    WELCOME_TEXTS,
     RenderedReply,
     bot_failed_text,
     bot_help_text,
@@ -119,6 +121,8 @@ MAX_ATTEMPTS = 5
 RETRY_CAP_SECONDS = 60.0
 TYPING_SECONDS = 15.0
 LATE_SECONDS = 3600
+# A chat silent for longer than this starts a new conversation, which the bot greets again.
+NEW_CONVERSATION = timedelta(hours=24)
 # The catalogue loads in the background at start-up; until it has, every turn would end in
 # DATA_UNAVAILABLE and each customer would get the fallback. Bursts wait for it, up to a limit.
 READY_RETRY_SECONDS = 5.0
@@ -285,6 +289,7 @@ class _Burst:
     kind: str  # turn, media, more, command
     checked: bool = True
     cleared_at: datetime | None = None
+    welcome: bool = False  # this reply opens a conversation: the greeting goes first
 
 
 @dataclass
@@ -1230,6 +1235,8 @@ class MessengerWorker:
                 # From here on the burst sends and saves only while the chat stays uncleared.
                 burst = replace(burst, cleared_at=thread.get("context_cleared_at")
                                 if thread else None)
+                if burst.kind != "more":
+                    burst = replace(burst, welcome=self._new_conversation(burst))
                 if burst.kind == "media":
                     saving = self._answer_media(burst, reply_id, reply, state, channel)
                 elif burst.kind == "more":
@@ -1248,6 +1255,16 @@ class MessengerWorker:
                     mask_psid(psid), burst.kind, reply.status, len(reply.sent_mids),
                     reply.engine_status or "-")
         return reply.status
+
+    def _new_conversation(self, burst: _Burst) -> bool:
+        """Whether no one has answered in this conversation yet: the page never wrote in this
+        chat (or not since its bot memory was cleared), or the chat was silent for over
+        NEW_CONVERSATION at some point since the page last did."""
+        last = self.store.last_page_message_at(burst.psid)
+        if last is None or (burst.cleared_at is not None and last <= burst.cleared_at):
+            return True
+        times = [last, *(row["sent_at"] for row in burst.rows)]
+        return any(later - earlier > NEW_CONVERSATION for earlier, later in pairwise(times))
 
     def _media_on(self) -> bool:
         """Photos and voice messages are read: a reader is there and the owner switched it on."""
@@ -1299,7 +1316,7 @@ class MessengerWorker:
         """Photos, voice notes and stickers alone: ask for the car, VIN or part in words."""
         language = _language(state)
         messages = _text_messages(media_only_text(language), self._apology(burst, language))
-        if self._deliver(burst, messages, reply_id, reply, done="sent"):
+        if self._deliver(burst, messages, reply_id, reply, done="sent", language=language):
             return state, {}
         return None
 
@@ -1365,7 +1382,8 @@ class MessengerWorker:
             reply.cost_usd = media_cost or None
             messages = _text_messages(unreadable_text(_language(state)),
                                       self._apology(burst, _language(state)))
-            if self._deliver(burst, messages, reply_id, reply, done="sent"):
+            if self._deliver(burst, messages, reply_id, reply, done="sent",
+                             language=_language(state)):
                 return state, {}
             return None
         alerts = getattr(result, "alerts", None) or TurnAlerts()
@@ -1413,7 +1431,10 @@ class MessengerWorker:
             view = result.public
             rendered = render(view, language=language, opening=apology)
             if rendered.messages:
-                sent = self._deliver(burst, rendered.messages, reply_id, reply, done="sent")
+                # The model's own record: ``result.language`` says "en" for a Russian reply.
+                spoken = (answered.get("memory") or {}).get("language") or language
+                sent = self._deliver(burst, rendered.messages, reply_id, reply, done="sent",
+                                     language=spoken)
                 if not sent:
                     return unsent, channel
                 whole = sent == len(rendered.messages)
@@ -1428,7 +1449,7 @@ class MessengerWorker:
             return unsent, channel
         elif result.error_code == "CONFLICTING_VINS":
             messages = _text_messages(conflicting_vins_text(language), apology)
-            if self._deliver(burst, messages, reply_id, reply, done="sent"):
+            if self._deliver(burst, messages, reply_id, reply, done="sent", language=language):
                 return answered, {}
             return unsent, channel
         if result.error_code == "CHAT_CLOSED" or self._stop.is_set():
@@ -1440,7 +1461,8 @@ class MessengerWorker:
         custom = settings.get("fallback_en" if text_language(language) == "en"
                               else "fallback_ka") or ""
         messages = _text_messages(fallback_text(language, self._phone(), custom), apology)
-        if self._deliver(burst, messages, reply_id, reply, done="fallback_sent"):
+        if self._deliver(burst, messages, reply_id, reply, done="fallback_sent",
+                         language=language):
             reply.attention = reply.attention or (
                 "engine_timeout" if result.status == "timeout" else "engine_failed")
             # Why the engine failed (dashboard > Live chats shows it on the stuck chat).
@@ -1633,7 +1655,17 @@ class MessengerWorker:
                        reply.status, error.code, error.subcode, error.http_status)
 
     def _deliver(self, burst: _Burst, messages: Sequence[dict], reply_id: int, reply: _Reply,
-                 *, done: str) -> int:
+                 *, done: str, language: str = "ka") -> int:
+        """``_send``, after the greeting when the burst opens a conversation, in ``language``,
+        the one ``messages`` are written in. The greeting is not counted: 0 means none of
+        ``messages`` went."""
+        text = WELCOME_TEXTS.get(language, WELCOME_TEXTS["ka"])
+        greeting = [{"text": text}] if burst.welcome else []
+        sent = self._send(burst, [*greeting, *messages], reply_id, reply, done=done)
+        return max(sent - len(greeting), 0)
+
+    def _send(self, burst: _Burst, messages: Sequence[dict], reply_id: int, reply: _Reply,
+              *, done: str) -> int:
         """Send ``messages`` in order, each after the switch check; how many were sent. Sets
         ``reply.status`` to ``done`` when all went, else to the reason it stopped. A send is
         never repeated: Meta may have delivered one that timed out."""
