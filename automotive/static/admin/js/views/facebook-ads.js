@@ -127,6 +127,10 @@ export function mountView(root) {
       return chartCard({
         id: `fb-spend-${currency || 'none'}`, title, subtitle: t('fb.ads.daily_subtitle'),
         tableMode: state.tableMode,
+        figure: days.length >= 2 ? {
+          value: adMoney(values.reduce((total, value) => total + value, 0), currency),
+          unit: t('fb.ads.spend'),
+        } : null,
         table: days.length ? {
           columns: [{ label: t('common.day') }, { label: t('fb.ads.spend'), numeric: true },
             { label: t('fb.ads.started'), numeric: true }],

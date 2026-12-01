@@ -1,5 +1,6 @@
-// Hand-built charts: ranked bars, columns, lines and a two-part bar, each with hover and
-// keyboard tooltips and a table twin. Marks are SVG; every label is text in a text colour.
+// Hand-built charts in the dashboard's garage look: a headline figure over each chart, fuel
+// gauges, ranked bars, columns, daily columns and lines, each with hover and keyboard
+// tooltips and a table twin. Marks are SVG; every label is text in a text colour.
 // Series colours come from the chart tokens in admin.css (validated for both themes).
 
 import { clear, h, icon, mount, s, uid } from './dom.js';
@@ -194,12 +195,38 @@ export function chartEmpty(message, title, extra) {
     extra && h('p', { class: 'chart__empty-text', text: extra }));
 }
 
+/** How a figure moved against the period before it, as an arrow and words. */
+export function delta(change) {
+  const flat = Math.round(Math.abs(change) * 100) === 0;
+  const way = flat ? 'same' : change > 0 ? 'up' : 'down';
+  return h('span', { class: ['delta', `delta--${way}`] },
+    !flat && icon(change > 0 ? 'arrow-up' : 'arrow-down', 14),
+    h('span', { text: t(`delta.${way}`, { percent: percent(Math.abs(change), 0) }) }));
+}
+
+/** A small trend line beside a figure. Decoration only: the figure carries the value. */
+export function sparkline(values) {
+  const last = values.length - 1;
+  if (last < 1) {
+    return null;
+  }
+  const max = Math.max(1, ...values);
+  const points = values.map((value, at) => (
+    `${((at / last) * 118 + 1).toFixed(1)},${(30 - (value / max) * 27).toFixed(1)}`));
+  return s('svg', {
+    class: 'spark', viewBox: '0 0 120 32', preserveAspectRatio: 'none', 'aria-hidden': 'true',
+    focusable: 'false',
+  }, s('path', { class: 'spark__area', d: `M1,31L${points.join('L')}L119,31Z` }),
+  s('path', { class: 'spark__line', d: `M${points.join('L')}`, 'vector-effect': 'non-scaling-stroke' }));
+}
+
 /**
- * A chart with a visible title, a one-line subtitle saying what it counts, and a table
- * twin. `draw(body)` builds the chart and may return a cleanup function. `tableMode` is a
- * Set owned by the view, so the choice survives a redraw. Returns {node, dispose}.
+ * A chart with a visible title, a one-line subtitle saying what it counts, an optional
+ * headline `figure` {value, unit, delta}, and a table twin. `draw(body)` builds the chart
+ * and may return a cleanup function. `tableMode` is a Set owned by the view, so the choice
+ * survives a redraw. Returns {node, dispose}.
  */
-export function chartCard({ id, title, subtitle, draw, table, tableMode, wide, note }) {
+export function chartCard({ id, title, subtitle, figure, draw, table, tableMode, wide, note }) {
   const body = h('div', { class: 'chart__body' });
   let cleanup = null;
   let toggle = null;
@@ -242,6 +269,10 @@ export function chartCard({ id, title, subtitle, draw, table, tableMode, wide, n
       h('h3', { class: 'chart__title', id: titleId, text: title }),
       subtitle && h('p', { class: 'chart__subtitle', text: subtitle })),
     toggle),
+  figure && h('div', { class: 'chart__figure' },
+    h('p', { class: 'chart__value', text: figure.value }),
+    figure.unit && h('p', { class: 'chart__unit', text: figure.unit }),
+    figure.delta || null),
   body,
   note && h('p', { class: 'chart__note', text: note }));
   render();
@@ -256,6 +287,65 @@ export function chartCard({ id, title, subtitle, draw, table, tableMode, wide, n
   };
 }
 
+// -- fuel gauge --------------------------------------------------------------------------
+
+const CELLS = 50; // 2% each
+
+/** Whole cells for each part, adding up to CELLS; a part that exists gets at least one. */
+function cellsFor(values) {
+  const total = values.reduce((sum, value) => sum + value, 0);
+  if (!(total > 0)) {
+    return values.map(() => 0);
+  }
+  const exact = values.map((value) => (value / total) * CELLS);
+  const cells = exact.map((share) => (share > 0 ? Math.max(1, Math.floor(share)) : 0));
+  const spare = () => CELLS - cells.reduce((sum, count) => sum + count, 0);
+  const order = exact.map((share, at) => at).sort((a, b) => (exact[b] % 1) - (exact[a] % 1));
+  for (let at = 0; spare() > 0; at += 1) {
+    cells[order[at % order.length]] += 1;
+  }
+  while (spare() < 0) {
+    cells[cells.indexOf(Math.max(...cells))] -= 1;
+  }
+  return cells;
+}
+
+/** parts: [{key: 's1' | 's2' | 'rest', label, value}] drawn as one segmented bar. */
+export function gauge(parts, spoken, format) {
+  const values = parts.map((part) => Math.max(0, part.value));
+  const total = values.reduce((sum, value) => sum + value, 0);
+  const counts = cellsFor(values);
+  const svg = s('svg', {
+    class: 'gauge', viewBox: `0 0 ${CELLS * 10} 20`, preserveAspectRatio: 'none', role: 'img',
+    'aria-label': spoken, focusable: 'false', dataset: { tipHost: '' },
+  });
+  let at = 0;
+  const cell = () => {
+    const rect = s('rect', { class: 'gauge__cell', x: at * 10 + 1, y: 0, width: 8, height: 20, rx: 2 });
+    at += 1;
+    return rect;
+  };
+  parts.forEach((part, index) => {
+    if (!counts[index]) {
+      return;
+    }
+    // The hit area spans the whole run, so the gaps between its cells answer too.
+    const group = s('g', { class: `gauge__part ${part.key}` },
+      s('rect', { class: 'gauge__hit', x: at * 10, y: 0, width: counts[index] * 10, height: 20 }),
+      Array.from({ length: counts[index] }, cell));
+    bindMark(group, () => ({
+      title: part.label,
+      rows: [{ value: format(part.value) }],
+      note: total ? t('tip.share', { percent: percent(values[index] / total) }) : '',
+    }), () => group, false);
+    svg.appendChild(group);
+  });
+  while (at < CELLS) {
+    svg.appendChild(cell()); // Nothing at all: the empty gauge.
+  }
+  return svg;
+}
+
 // -- ranked horizontal bars ------------------------------------------------------------
 
 /**
@@ -264,13 +354,11 @@ export function chartCard({ id, title, subtitle, draw, table, tableMode, wide, n
  */
 export function rankedBars(container, { rows, total, unit }) {
   const max = Math.max(1, ...rows.map((row) => row.value));
-  const items = rows.map((row) => {
+  const items = rows.map((row, index) => {
     const fraction = Math.max(0, row.value) / max;
-    const bar = s('svg', { class: 'bars__bar', height: 12, 'aria-hidden': 'true', focusable: 'false' },
-      s('rect', { class: 'bars__fill', width: '100%', height: '100%', rx: 4 }),
-      s('rect', { class: 'bars__fill', width: '50%', height: '100%' }));
-    // Bar length is a share of the track minus the room kept for the value at the tip.
-    bar.style.width = row.value > 0 ? `max(3px, calc((100% - 4.75em) * ${fraction.toFixed(4)}))` : '0px';
+    const bar = s('svg', { class: 'bars__bar', height: 10, 'aria-hidden': 'true', focusable: 'false' },
+      s('rect', { class: 'bars__fill', width: '100%', height: '100%', rx: 2 }));
+    bar.style.width = row.value > 0 ? `max(3px, ${(fraction * 100).toFixed(2)}%)` : '0px';
     const value = num(row.value);
     const share = total ? percent(row.value / total) : '';
     const spoken = share ? `${row.label}: ${unit(value)}, ${share}` : `${row.label}: ${unit(value)}`;
@@ -278,8 +366,10 @@ export function rankedBars(container, { rows, total, unit }) {
       class: ['bars__row', row.other && 'bars__row--other'], 'aria-label': spoken,
       dataset: { tipHost: '' },
     },
+    h('span', { class: 'bars__rank', 'aria-hidden': 'true', text: row.other ? '' : String(index + 1) }),
     h('span', { class: 'bars__label', text: row.label }),
-    h('span', { class: 'bars__track' }, bar, h('span', { class: 'bars__value', text: value })));
+    h('span', { class: 'bars__track' }, bar),
+    h('span', { class: 'bars__value', text: value }));
     bindMark(item, () => ({
       title: row.label,
       rows: [{ value: unit(value) }],
@@ -294,33 +384,41 @@ export function rankedBars(container, { rows, total, unit }) {
 
 // -- columns ---------------------------------------------------------------------------
 
-function columnPath(x, y, width, base) {
-  const radius = Math.max(0, Math.min(4, width / 2, base - y));
-  return `M${x},${base}V${y + radius}Q${x},${y} ${x + radius},${y}H${x + width - radius}`
-    + `Q${x + width},${y} ${x + width},${y + radius}V${base}Z`;
+/** A column with a rounded data end, square at its baseline; `end` below `base` hangs. */
+function columnPath(x, end, width, base) {
+  const radius = Math.max(0, Math.min(3, width / 2, Math.abs(base - end)));
+  const turn = end < base ? radius : -radius;
+  return `M${x},${base}V${end + turn}Q${x},${end} ${x + radius},${end}H${x + width - radius}`
+    + `Q${x + width},${end} ${x + width},${end + turn}V${base}Z`;
 }
 
 /**
  * bins: [{tick, label, value}] where `tick` is the lower edge printed under the column's
- * left side and `label` is the full range for the tooltip and table. One hue.
+ * left side and `label` is the full range for the tooltip and table. One hue, on a ruler.
  */
 export function columnChart(container, { bins, total, unit, axisLabel, label }) {
   const host = h('div', { class: 'plot', dataset: { tipHost: '' } });
   container.appendChild(host);
   const top = 24;
-  const bottom = axisLabel ? 46 : 30;
+  const bottom = axisLabel ? 48 : 32;
   const max = Math.max(1, ...bins.map((bin) => bin.value));
   const draw = (width) => {
-    const height = Math.round(Math.max(210, Math.min(320, width * 0.72)));
+    const height = Math.round(Math.max(210, Math.min(300, width * 0.62)));
     const side = 10;
     const band = (width - side * 2) / bins.length;
-    const thick = Math.max(6, Math.min(24, band * 0.6));
+    const thick = Math.max(8, Math.min(34, band * 0.64));
     const base = height - bottom;
     const svg = s('svg', {
       class: 'plot__svg', width, height, viewBox: `0 0 ${width} ${height}`, role: 'group',
       'aria-label': label,
     });
     svg.appendChild(s('line', { class: 'plot__axis', x1: side, x2: width - side, y1: base + 0.5, y2: base + 0.5 }));
+    for (let mark = 0; mark <= bins.length * 5; mark += 1) {
+      const x = Math.round(side + (band * mark) / 5) + 0.5;
+      svg.appendChild(s('line', {
+        class: 'plot__tick', x1: x, x2: x, y1: base, y2: base + (mark % 5 ? 3 : 7),
+      }));
+    }
     if (axisLabel) {
       svg.appendChild(s('text', { class: 'plot__label', x: width / 2, y: height - 6, 'text-anchor': 'middle' }, axisLabel));
     }
@@ -336,9 +434,8 @@ export function columnChart(container, { bins, total, unit, axisLabel, label }) 
       group.appendChild(s('text', {
         class: 'plot__value', x: left + band / 2, y: y - 7, 'text-anchor': 'middle',
       }, num(bin.value)));
-      svg.appendChild(s('line', { class: 'plot__tick', x1: left + 0.5, x2: left + 0.5, y1: base, y2: base + 4 }));
       svg.appendChild(s('text', {
-        class: 'plot__label', x: left, y: base + 18, 'text-anchor': index === 0 ? 'start' : 'middle',
+        class: 'plot__label', x: left, y: base + 20, 'text-anchor': index === 0 ? 'start' : 'middle',
       }, bin.tick));
       const share = total ? percent(bin.value / total) : '';
       const count = unit(num(bin.value));
@@ -364,7 +461,7 @@ export function columnChart(container, { bins, total, unit, axisLabel, label }) 
   return onResize(host, draw);
 }
 
-// -- lines over days -------------------------------------------------------------------
+// -- charts over days ------------------------------------------------------------------
 
 function niceStep(max, count) {
   const raw = Math.max(max, 1) / count;
@@ -382,21 +479,187 @@ function textWidth(svg, cls, text) {
   return width;
 }
 
+function legendFor(series) {
+  return series.length > 1 ? h('ul', { class: 'legend' },
+    series.map((item) => h('li', { class: 'legend__item' },
+      h('span', { class: `legend__key legend__key--${item.key}` }), item.name))) : null;
+}
+
+/** Day labels: as many as fit, counted back from the latest day so it is always named. */
+function dayLabels(svg, days, xOf, y, plotWidth) {
+  const last = days.length - 1;
+  const every = Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor(plotWidth / 68))));
+  days.forEach((day, index) => {
+    if ((last - index) % every !== 0) {
+      return;
+    }
+    const anchor = index === last && last > 0 ? 'end' : index === 0 && last > 0 ? 'start' : 'middle';
+    const x = index === last && last > 0 ? xOf(index) + 4 : xOf(index);
+    svg.appendChild(s('text', { class: 'plot__label', x, y, 'text-anchor': anchor }, dayLabel(day)));
+  });
+}
+
+/**
+ * Pointer and keyboard scrubbing over days: one tab stop, arrows, Home and End. The pointer
+ * only has to be nearest a day, never on a mark. `show(index, byKeyboard)` returns the
+ * tooltip content it showed.
+ */
+function scrub(svg, { last, indexAt, show, hide }) {
+  let active = -1;
+  const focusAt = (index, viaKeyboard) => {
+    active = Math.max(0, Math.min(last, index));
+    const content = show(active, viaKeyboard);
+    if (viaKeyboard) {
+      announce(`${content.title}: ${content.rows.map((row) => (
+        row.label ? `${row.label} ${row.value}` : row.value)).join(', ')}`);
+    }
+  };
+  const leave = () => {
+    active = -1;
+    hide();
+    hideTip();
+  };
+  svg.addEventListener('pointermove', (event) => focusAt(indexAt(event), false));
+  svg.addEventListener('pointerdown', (event) => focusAt(indexAt(event), false));
+  svg.addEventListener('pointerleave', (event) => {
+    if (event.pointerType !== 'touch' && document.activeElement !== svg) {
+      leave();
+    }
+  });
+  svg.addEventListener('focus', () => {
+    if (svg.matches(':focus-visible')) {
+      focusAt(active < 0 ? last : active, true);
+    }
+  });
+  svg.addEventListener('blur', leave);
+  svg.addEventListener('keydown', (event) => {
+    const from = active < 0 ? last : active;
+    const moves = { ArrowLeft: from - 1, ArrowRight: from + 1, Home: 0, End: last };
+    if (Object.prototype.hasOwnProperty.call(moves, event.key)) {
+      event.preventDefault();
+      focusAt(moves[event.key], true);
+    }
+  });
+}
+
+const dayTip = (days, series, format) => (index) => ({
+  title: dayLabel(days[index], true),
+  rows: series.map((item) => ({
+    series: item.key, value: format(item.values[index]), label: series.length > 1 ? item.name : '',
+  })),
+});
+
+/**
+ * One column a day. With `mirror` the first of two series rises from the zero line and the
+ * second hangs below it on the same scale; otherwise the series stack.
+ */
+export function dayColumns(container, { days, series, mirror = false, format, label }) {
+  const legend = legendFor(series);
+  const host = h('div', { class: 'plot', dataset: { tipHost: '' } });
+  if (legend) {
+    container.appendChild(legend);
+  }
+  container.appendChild(host);
+  const height = 248;
+  const top = 10;
+  const bottom = 28;
+  const upper = mirror ? series[0].values
+    : days.map((day, at) => series.reduce((sum, item) => sum + item.values[at], 0));
+  const lower = mirror ? series[1].values : [0];
+  const peakUp = Math.max(1, ...upper);
+  const peakDown = Math.max(0, ...lower);
+  const step = niceStep(Math.max(peakUp, peakDown), 3);
+  const above = Math.ceil(peakUp / step) * step;
+  const below = Math.ceil(peakDown / step) * step;
+  const tickText = (value) => (Math.max(above, below) >= 10000 ? compact(value) : num(value));
+  const last = days.length - 1;
+
+  const draw = (width) => {
+    const svg = s('svg', {
+      class: 'plot__svg', width, height, viewBox: `0 0 ${width} ${height}`, tabindex: '0', role: 'img',
+      'aria-label': label,
+    });
+    mount(host, svg);
+    const left = Math.ceil(textWidth(svg, 'plot__label', tickText(Math.max(above, below)))) + 10;
+    const plotWidth = Math.max(40, width - left - 4);
+    const scale = (height - top - bottom) / (above + below);
+    const zero = Math.round(top + above * scale);
+    const slot = plotWidth / days.length;
+    const thick = Math.max(2, Math.min(14, Math.round(slot * 0.6)));
+    const middle = (index) => left + slot * (index + 0.5);
+
+    for (let value = -below; value <= above + step / 2; value += step) {
+      const y = Math.round(zero - value * scale) + 0.5;
+      svg.appendChild(s('line', {
+        class: value === 0 ? 'plot__axis' : 'plot__grid', x1: left, x2: left + plotWidth, y1: y, y2: y,
+      }));
+      svg.appendChild(s('text', { class: 'plot__label', x: left - 8, y: y + 4, 'text-anchor': 'end' },
+        tickText(Math.abs(value))));
+    }
+    const highlight = s('rect', {
+      class: 'plot__band', x: 0, y: top, width: slot, height: height - top - bottom, visibility: 'hidden',
+    });
+    svg.appendChild(highlight);
+    const column = (key, index, end, base) => svg.appendChild(s('path', {
+      class: `plot__mark ${key}`, d: columnPath(middle(index) - thick / 2, end, thick, base),
+    }));
+    days.forEach((day, index) => {
+      if (mirror) {
+        const [up, down] = series;
+        if (up.values[index] > 0) {
+          column(up.key, index, zero - Math.max(2, up.values[index] * scale), zero);
+        }
+        if (down.values[index] > 0) {
+          column(down.key, index, zero + 1 + Math.max(2, down.values[index] * scale), zero + 1);
+        }
+        return;
+      }
+      let base = zero;
+      for (const item of series) {
+        const size = item.values[index] * scale;
+        if (size > 0) {
+          column(item.key, index, base - Math.max(2, size), base);
+          base -= Math.max(2, size) + 2; // the surface gap between stacked parts
+        }
+      }
+    });
+    dayLabels(svg, days, middle, height - bottom + 19, plotWidth);
+
+    const content = dayTip(days, series, format);
+    scrub(svg, {
+      last,
+      indexAt: (event) => {
+        const box = svg.getBoundingClientRect();
+        return Math.floor((event.clientX - box.left - left) / slot);
+      },
+      show: (index, viaKeyboard) => {
+        highlight.setAttribute('x', left + slot * index);
+        highlight.setAttribute('visibility', 'visible');
+        const box = svg.getBoundingClientRect();
+        const tipContent = content(index);
+        const peak = zero - Math.max(0, upper[index]) * scale;
+        showTip(tipContent, box.left + middle(index), box.top + peak - 4, viaKeyboard ? svg : null);
+        return tipContent;
+      },
+      hide: () => highlight.setAttribute('visibility', 'hidden'),
+    });
+  };
+  return onResize(host, draw);
+}
+
 /**
  * days: ['2026-11-01', ...]; series: [{key: 's1' | 's2', name, values: [...]}].
  * One y axis for every series. Two or more series get a legend; each line carries its
  * last value at its end. `format` turns a value into tooltip text.
  */
 export function lineChart(container, { days, series, format, area = false, small = false, label }) {
-  const legend = series.length > 1 ? h('ul', { class: 'legend' },
-    series.map((item) => h('li', { class: 'legend__item' },
-      h('span', { class: `legend__key legend__key--${item.key}` }), item.name))) : null;
+  const legend = legendFor(series);
   const host = h('div', { class: 'plot', dataset: { tipHost: '' } });
   if (legend) {
     container.appendChild(legend);
   }
   container.appendChild(host);
-  const height = small ? 176 : 232;
+  const height = small ? 184 : 264;
   const top = 12;
   const bottom = 28;
   const max = Math.max(1, ...series.flatMap((item) => item.values));
@@ -431,16 +694,7 @@ export function lineChart(container, { days, series, format, area = false, small
       svg.appendChild(s('text', { class: 'plot__label', x: left - 8, y: y + 4, 'text-anchor': 'end' },
         tickText(value)));
     }
-    // Day labels: as many as fit, counted back from the latest day so it is always named.
-    const every = Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor(plotWidth / 68))));
-    days.forEach((day, index) => {
-      if ((last - index) % every !== 0) {
-        return;
-      }
-      const anchor = index === last && last > 0 ? 'end' : index === 0 && last > 0 ? 'start' : 'middle';
-      const x = index === last && last > 0 ? xOf(index) + 4 : xOf(index);
-      svg.appendChild(s('text', { class: 'plot__label', x, y: base + 19, 'text-anchor': anchor }, dayLabel(day)));
-    });
+    dayLabels(svg, days, xOf, base + 19, plotWidth);
 
     const cross = s('line', { class: 'plot__cross', y1: top, y2: base, x1: 0, x2: 0, visibility: 'hidden' });
     svg.appendChild(cross);
@@ -450,12 +704,12 @@ export function lineChart(container, { days, series, format, area = false, small
     const order = endY.map((y, index) => index).sort((a, b) => endY[a] - endY[b]);
     const labelY = [...endY];
     for (let i = 1; i < order.length; i += 1) {
-      const above = order[i - 1];
-      const below = order[i];
-      if (labelY[below] - labelY[above] < 14) {
-        const middle = (labelY[below] + labelY[above]) / 2;
-        labelY[above] = middle - 7;
-        labelY[below] = middle + 7;
+      const over = order[i - 1];
+      const under = order[i];
+      if (labelY[under] - labelY[over] < 14) {
+        const centre = (labelY[under] + labelY[over]) / 2;
+        labelY[over] = centre - 7;
+        labelY[under] = centre + 7;
       }
     }
 
@@ -463,117 +717,68 @@ export function lineChart(container, { days, series, format, area = false, small
     series.forEach((item, index) => {
       const points = item.values.map((value, at) => `${xOf(at).toFixed(1)},${yOf(value).toFixed(1)}`);
       if (area) {
+        // The wash fades towards the axis, in the series' own hue.
+        const fade = uid('fade');
+        svg.appendChild(s('defs', {}, s('linearGradient', { id: fade, x1: 0, y1: 0, x2: 0, y2: 1 },
+          s('stop', { class: `plot__stop plot__stop--top ${item.key}`, offset: '0%' }),
+          s('stop', { class: `plot__stop plot__stop--end ${item.key}`, offset: '100%' }))));
         svg.appendChild(s('path', {
-          class: `plot__area ${item.key}`,
+          class: 'plot__area', fill: `url(#${fade})`,
           d: `M${xOf(0).toFixed(1)},${base}L${points.join('L')}L${xOf(last).toFixed(1)},${base}Z`,
         }));
       }
       svg.appendChild(s('path', { class: `plot__line ${item.key}`, d: `M${points.join('L')}` }));
       svg.appendChild(s('circle', {
-        class: `plot__dot ${item.key}`, cx: xOf(last), cy: yOf(item.values[last]), r: 4,
+        class: `plot__dot ${item.key}`, cx: xOf(last), cy: yOf(item.values[last]), r: 4.5,
       }));
       svg.appendChild(s('text', {
         class: 'plot__value', x: xOf(last) + 9, y: Math.max(top + 4, Math.min(base, labelY[index])) + 4,
       }, ends[index]));
-      const dot = s('circle', { class: `plot__dot plot__dot--hover ${item.key}`, r: 4, visibility: 'hidden' });
+      const dot = s('circle', { class: `plot__dot plot__dot--hover ${item.key}`, r: 4.5, visibility: 'hidden' });
       svg.appendChild(dot);
       dots.push(dot);
     });
 
-    let active = -1;
-    const content = (index) => ({
-      title: dayLabel(days[index], true),
-      rows: series.map((item) => ({
-        series: item.key, value: format(item.values[index]), label: series.length > 1 ? item.name : '',
-      })),
-    });
-    const focusAt = (index, viaKeyboard) => {
-      active = Math.max(0, Math.min(last, index));
-      const x = xOf(active);
-      cross.setAttribute('x1', x);
-      cross.setAttribute('x2', x);
-      cross.setAttribute('visibility', 'visible');
-      let highest = base;
-      series.forEach((item, at) => {
-        const y = yOf(item.values[active]);
-        highest = Math.min(highest, y);
-        dots[at].setAttribute('cx', x);
-        dots[at].setAttribute('cy', y);
-        dots[at].setAttribute('visibility', 'visible');
-      });
-      const box = svg.getBoundingClientRect();
-      const tipContent = content(active);
-      showTip(tipContent, box.left + x, box.top + highest - 4, viaKeyboard ? svg : null);
-      if (viaKeyboard) {
-        announce(`${tipContent.title}: ${tipContent.rows.map((row) => (
-          row.label ? `${row.label} ${row.value}` : row.value)).join(', ')}`);
-      }
-    };
-    const blur = () => {
-      active = -1;
-      cross.setAttribute('visibility', 'hidden');
-      dots.forEach((dot) => dot.setAttribute('visibility', 'hidden'));
-      hideTip();
-    };
-    const nearest = (event) => {
-      const box = svg.getBoundingClientRect();
-      const ratio = (event.clientX - box.left - left) / plotWidth;
-      return Math.round(Math.max(0, Math.min(1, ratio)) * last);
-    };
-    // The crosshair finds the day: the pointer only has to be nearest, never on a line.
-    svg.addEventListener('pointermove', (event) => focusAt(nearest(event), false));
-    svg.addEventListener('pointerdown', (event) => focusAt(nearest(event), false));
-    svg.addEventListener('pointerleave', (event) => {
-      if (event.pointerType !== 'touch' && document.activeElement !== svg) {
-        blur();
-      }
-    });
-    svg.addEventListener('focus', () => {
-      if (svg.matches(':focus-visible')) {
-        focusAt(active < 0 ? last : active, true);
-      }
-    });
-    svg.addEventListener('blur', blur);
-    svg.addEventListener('keydown', (event) => {
-      const from = active < 0 ? last : active;
-      const moves = { ArrowLeft: from - 1, ArrowRight: from + 1, Home: 0, End: last };
-      if (Object.prototype.hasOwnProperty.call(moves, event.key)) {
-        event.preventDefault();
-        focusAt(moves[event.key], true);
-      }
+    const content = dayTip(days, series, format);
+    scrub(svg, {
+      last,
+      indexAt: (event) => {
+        const box = svg.getBoundingClientRect();
+        const ratio = (event.clientX - box.left - left) / plotWidth;
+        return Math.round(Math.max(0, Math.min(1, ratio)) * last);
+      },
+      show: (index, viaKeyboard) => {
+        const x = xOf(index);
+        cross.setAttribute('x1', x);
+        cross.setAttribute('x2', x);
+        cross.setAttribute('visibility', 'visible');
+        let highest = base;
+        series.forEach((item, at) => {
+          const y = yOf(item.values[index]);
+          highest = Math.min(highest, y);
+          dots[at].setAttribute('cx', x);
+          dots[at].setAttribute('cy', y);
+          dots[at].setAttribute('visibility', 'visible');
+        });
+        const box = svg.getBoundingClientRect();
+        const tipContent = content(index);
+        showTip(tipContent, box.left + x, box.top + highest - 4, viaKeyboard ? svg : null);
+        return tipContent;
+      },
+      hide: () => {
+        cross.setAttribute('visibility', 'hidden');
+        dots.forEach((dot) => dot.setAttribute('visibility', 'hidden'));
+      },
     });
   };
   return onResize(host, draw);
 }
 
-// -- two-part bar ----------------------------------------------------------------------
-
-/** A thin bar split into parts; the figures beside it carry the numbers. */
-export function splitBar(parts, spoken, unit) {
-  const total = parts.reduce((sum, part) => sum + Math.max(0, part.value), 0);
-  const node = h('div', {
-    class: 'split', role: 'img', 'aria-label': spoken, dataset: { tipHost: '' },
-  });
-  for (const part of parts) {
-    if (!(part.value > 0)) {
-      continue; // A part at zero draws nothing.
-    }
-    const piece = s('svg', { class: 'split__part', height: 8, 'aria-hidden': 'true', focusable: 'false' },
-      s('rect', { class: `split__fill ${part.key}`, width: '100%', height: '100%' }));
-    piece.style.flexGrow = String(part.value);
-    bindMark(piece, () => ({
-      title: part.label,
-      rows: [{ series: part.key, value: unit(num(part.value, 1)) }],
-      note: total ? t('tip.share', { percent: percent(part.value / total) }) : '',
-    }), () => piece, false);
-    node.appendChild(piece);
-  }
-  return node;
-}
+// -- table cell bar --------------------------------------------------------------------
 
 /** A thin inline bar for a table cell: how this row compares with the largest row. */
 export function inlineBar(fraction) {
-  const bar = s('svg', { class: 'inline-bar', height: 4, 'aria-hidden': 'true', focusable: 'false' },
+  const bar = s('svg', { class: 'inline-bar', height: 6, 'aria-hidden': 'true', focusable: 'false' },
     s('rect', { class: 'inline-bar__fill s1', width: '100%', height: '100%', rx: 2 }));
   bar.style.width = `${Math.max(2, Math.round(Math.max(0, Math.min(1, fraction)) * 100))}%`;
   return h('span', { class: 'inline-bar__track' }, bar);

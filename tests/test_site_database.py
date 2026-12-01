@@ -475,6 +475,17 @@ class GarageSiteDatabaseTests(unittest.TestCase):
         self.assertEqual(self.site.trade_daily(30), {"sales": [], "purchases": [],
                                                      "since": None})
         self.assertEqual(self.site.best_sellers(30), [])
+        self.assertEqual(self.site.trade_previous(30), {"units": 0, "amount": 0})
+        # Only what was sold between 60 and 30 days ago counts as the earlier period.
+        with psycopg.connect(self.url) as connection:
+            for age, quantity in ((10, 5), (40, 3), (70, 9)):
+                connection.execute(
+                    "INSERT INTO trade.sales (source_product_id, detected_run_id, period_start, "
+                    "period_end, quantity, store_before, store_after, tuz11_before, tuz11_after, "
+                    "unit_price) VALUES ('p', 1, now() - make_interval(days => %s), "
+                    "now() - make_interval(days => %s), %s, %s, 0, 0, 0, 10)",
+                    (age, age, quantity, quantity))
+        self.assertEqual(self.site.trade_previous(30), {"units": 3, "amount": 30})
 
     # -- least privilege ---------------------------------------------------------------
 

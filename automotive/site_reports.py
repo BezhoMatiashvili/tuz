@@ -10,6 +10,7 @@ import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -128,8 +129,14 @@ def trade_report(repository: Any, catalog: Catalog, days: int = 30) -> dict:
         best.append({"name": item.name if item else "", "brand": item.brand if item else "",
                      "fits": item.model if item else "", "units": row["units"],
                      "amount": row["amount"]})
-    return {"available": True, "days": days, "since": daily["since"],
-            "sales": daily["sales"], "purchases": daily["purchases"], "best_sellers": best}
+    report = {"available": True, "days": days, "since": daily["since"],
+              "sales": daily["sales"], "purchases": daily["purchases"], "best_sellers": best}
+    # A comparison only when the records reach back over the whole earlier period.
+    if daily["since"] and daily["since"] <= datetime.now(UTC) - timedelta(days=2 * days):
+        previous = repository.trade_previous(days)
+        if previous:
+            report["previous"] = previous
+    return report
 
 
 def _turns(path: str, days: int) -> dict | None:

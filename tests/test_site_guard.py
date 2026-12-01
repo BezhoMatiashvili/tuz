@@ -111,6 +111,7 @@ class FakeSiteRepository:
         self.runs: list[dict] = []
         self.trade: dict | None = None
         self.sellers: list[dict] | None = None
+        self.previous: dict | None = None
         self._next = itertools.count(1)
 
     def _call(self, name: str) -> None:
@@ -340,6 +341,10 @@ class FakeSiteRepository:
     def best_sellers(self, days: int = 30, limit: int = 15) -> list[dict] | None:
         self._call("best_sellers")
         return self.sellers
+
+    def trade_previous(self, days: int = 30) -> dict | None:
+        self._call("trade_previous")
+        return self.previous
 
 
 class LegacyInventory:

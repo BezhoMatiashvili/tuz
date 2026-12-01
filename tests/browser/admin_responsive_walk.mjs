@@ -338,7 +338,7 @@ async function interactions(fixture, width) {
     await page.unroute('**/api/admin/overview');
     await page.locator('.state--error button').click();
     await settled(page);
-    done('retry recovers', await page.locator('.tiles').isVisible());
+    done('retry recovers', await page.locator('.band').isVisible());
     page.expectError = false;
     await page.route('**/api/admin/overview', async (route) => { await delay(500); await route.continue(); });
     await page.goto(BASE + '/admin');
@@ -346,7 +346,7 @@ async function interactions(fixture, width) {
     done('loading skeleton');
     await settled(page);
     await page.unroute('**/api/admin/overview');
-    done('loading completes', await page.locator('.tiles').isVisible());
+    done('loading completes', await page.locator('.band').isVisible());
   } catch (error) {
     await page.screenshot({ path: path.join(OUT, `interaction-${width}-failure.png`) });
     writeFileSync(path.join(OUT, `interaction-${width}-failure.html`), await page.content());

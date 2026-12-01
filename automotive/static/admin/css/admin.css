@@ -1,12 +1,26 @@
-/* Staff dashboard. A working tool: neutral chrome, light and dark, phone first.
-   Motion: only transform and opacity, 140-250 ms, one easing; nothing on tab switches.
-   The brand yellow appears only as the logo mark and the active-navigation indicator. */
+/* Staff dashboard, in the shop's garage look: neutral working surfaces, light and dark,
+   phone first, with the brand in a few fixed places: the dark headline band and its yellow
+   stripe, the condensed face for titles and big figures, and the active-navigation mark.
+   Motion: only transform and opacity, 140-250 ms, one easing; nothing on tab switches. */
+
+/* The site's condensed Georgian face (it also has the digits and the lari sign). A subset:
+   anything else falls back to the system face. */
+@font-face {
+  font-family: "G1886 Condensed";
+  src: url("../../site/fonts/noto-sans-georgian-xcond-800.woff2") format("woff2");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0, U+00A9, U+00AB, U+00B7, U+00BB, U+00D7, U+10D0-10FF,
+    U+1C90-1CBA, U+1CBD-1CBF, U+2010, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026,
+    U+20BE, U+2116;
+}
 
 /* -- tokens ----------------------------------------------------------------------------- */
 
 :root {
   color-scheme: light dark;
-  --page: #f3f3f0;
+  --page: #f2f0ec;
   --surface: #ffffff;
   --sunken: #f6f6f3;
   --border: #e2e1dc;
@@ -27,6 +41,14 @@
   --good-soft: #eaf6ea;
   --info-soft: #eef3fa;
   --brand: #ffbc00;
+  --ink: #161617;
+  --ink-line: #333336;
+  --on-ink: #faf9f6;
+  --on-ink-2: #c9c7c2;
+  --good-on-ink: #6fd08c;
+  --bad-on-ink: #ff8a80;
+  --sale: #c8171d;
+  --track: #e7e5df;
   --skeleton: #e6e5e0;
   --shadow: 0 8px 24px rgba(20, 20, 19, 0.16);
   --tip-bg: #1d1d1b;
@@ -42,10 +64,10 @@
   --status-pending: #1c5cab;
   --status-pending-mark: #ffffff;
 
-  /* Chart tokens. Series colours are the first two slots of the validated reference
-     palette (scripts/validate_palette.js: all checks pass on #ffffff and on #1a1a19). */
-  --series-1: #2a78d6;
-  --series-2: #eb6834;
+  /* Chart tokens: blue and amber, checked with the data-viz palette validator (colour
+     vision, contrast) on #ffffff and on #1a1a19. */
+  --series-1: #1f6fbf;
+  --series-2: #c47d00;
   --series-other: #8f8e88;
   --grid: #e1e0d9;
   --axis: #c3c2b7;
@@ -55,6 +77,8 @@
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
   --font: system-ui, "Noto Sans Georgian", "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --display: "G1886 Condensed", "Noto Sans Georgian", system-ui, sans-serif;
+  --radius-card: 12px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -79,6 +103,10 @@
     --warning-soft: #2b2412;
     --good-soft: #15251a;
     --info-soft: #18222f;
+    --ink: #232325;
+    --ink-line: #3d3d40;
+    --sale: #e5484d;
+    --track: #2e2e2b;
     --skeleton: #2a2a28;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
     --tip-bg: #2c2c2a;
@@ -87,7 +115,7 @@
     --status-pending: #86b6ef;
     --status-pending-mark: #141413;
     --series-1: #3987e5;
-    --series-2: #d95926;
+    --series-2: #c98f00;
     --series-other: #77766f;
     --grid: #2c2c2a;
     --axis: #383835;
@@ -128,6 +156,16 @@ h2,
 h3,
 p {
   margin: 0;
+}
+
+::selection {
+  background: var(--brand);
+  color: #141413;
+}
+
+input,
+textarea {
+  caret-color: var(--accent);
 }
 
 a {
@@ -512,9 +550,11 @@ textarea {
 }
 
 .page-head__title {
-  font-size: 22px;
-  line-height: 1.2;
-  font-weight: 700;
+  font-family: var(--display);
+  font-size: 30px;
+  line-height: 1.15;
+  font-weight: 800;
+  letter-spacing: 0.01em;
   outline: none;
 }
 
@@ -548,11 +588,12 @@ textarea {
   .page-head__title::before {
     content: "";
     display: inline-block;
-    width: 10px;
-    height: 10px;
+    width: 11px;
+    height: 11px;
     margin-right: 10px;
     border-radius: 2px;
     background: var(--brand);
+    vertical-align: 0.14em;
   }
 }
 
@@ -562,7 +603,7 @@ textarea {
   }
 
   .page-head__title {
-    font-size: 24px;
+    font-size: 34px;
   }
 }
 
@@ -571,7 +612,7 @@ textarea {
   padding: 16px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-card);
 }
 
 .card__title {
@@ -603,7 +644,8 @@ textarea {
 }
 
 .grid + .card,
-.grid + .grid {
+.grid + .grid,
+.block > .card + .grid {
   margin-top: 12px;
 }
 
@@ -1427,7 +1469,228 @@ textarea {
   }
 }
 
-/* -- overview: tiles, setup, charts ------------------------------------------------------ */
+/* -- headline band ------------------------------------------------------------------------ */
+
+.band {
+  position: relative;
+  margin-bottom: 16px;
+  padding: 18px 18px 24px;
+  overflow: hidden;
+  background: var(--ink);
+  border-radius: var(--radius-card);
+  color: var(--on-ink);
+}
+
+/* The shop's yellow stripe runs along the foot of the band, as it does on the site. */
+.band::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  background: var(--brand);
+}
+
+.band__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 6px 24px;
+}
+
+.band__title {
+  font-size: 34px;
+}
+
+/* The band is the brand: it does not need the small mark phones put before a title. */
+.band .band__title::before {
+  content: none;
+}
+
+.band__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  color: var(--on-ink-2);
+  font-size: 12.5px;
+}
+
+.band__stamp {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.band__figures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 18px;
+  margin: 20px 0 0;
+}
+
+/* The figure reads first on screen; a screen reader still hears its name first. */
+.band__figure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.band__figure > * {
+  margin: 0;
+}
+
+/* A figure never breaks in the middle: it shrinks with the room instead. */
+.band__value {
+  order: 1;
+  max-width: 100%;
+  font-family: var(--display);
+  font-size: clamp(26px, 9cqi, 40px);
+  font-weight: 800;
+  line-height: 1.05;
+  white-space: nowrap;
+}
+
+.band__value .skel {
+  width: 96px;
+  opacity: 0.18;
+}
+
+.band__label {
+  order: 2;
+  margin-top: 2px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.band__note {
+  order: 4;
+  margin-top: 2px;
+  color: var(--on-ink-2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.band__extra {
+  order: 3;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.band .delta {
+  color: var(--on-ink-2);
+}
+
+.band .delta--up .icon {
+  color: var(--good-on-ink);
+}
+
+.band .delta--down .icon {
+  color: var(--bad-on-ink);
+}
+
+.spark {
+  display: block;
+  width: 100%;
+  max-width: 180px;
+  height: 32px;
+}
+
+.spark__line {
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.spark__area {
+  fill: var(--brand);
+  fill-opacity: 0.14;
+}
+
+@container dashboard (min-width: 720px) {
+  .band {
+    padding: 24px 28px 32px;
+  }
+
+  .band__title {
+    font-size: 40px;
+  }
+
+  .band__figures {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0;
+    margin-top: 26px;
+  }
+
+  .band__figure {
+    padding: 0 20px;
+    border-left: 1px solid var(--ink-line);
+  }
+
+  .band__figure:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .band__value {
+    font-size: clamp(30px, 4.4cqi, 50px);
+  }
+}
+
+/* -- what the public site still lacks ----------------------------------------------------- */
+
+.todo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 4px;
+}
+
+.todo__title {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.todo__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.todo__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 6px 8px 6px 14px;
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 13.5px;
+  text-decoration: none;
+}
+
+.todo__link:hover {
+  background: var(--sunken);
+}
+
+.todo__link .icon {
+  color: var(--text-3);
+}
+
+/* -- figure tiles (Facebook) -------------------------------------------------------------- */
 
 .tiles {
   display: grid;
@@ -1437,14 +1700,10 @@ textarea {
 
 .tile {
   min-width: 0;
-  padding: 12px 14px;
+  padding: 14px 16px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.tile--wide {
-  grid-column: span 2;
+  border-radius: var(--radius-card);
 }
 
 .tile__label {
@@ -1455,18 +1714,19 @@ textarea {
 
 /* Proportional figures: tabular digits look loose at this size. */
 .tile__value {
-  margin-top: 6px;
-  font-size: 26px;
-  font-weight: 650;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
+  margin-top: 4px;
+  font-family: var(--display);
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.1;
   overflow-wrap: anywhere;
 }
 
 .tile__value--text {
+  font-family: var(--font);
   font-size: 18px;
+  font-weight: 700;
   line-height: 1.3;
-  letter-spacing: 0;
 }
 
 .tile__status {
@@ -1490,67 +1750,17 @@ textarea {
     gap: 12px;
   }
 
-  .tiles--staff {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .tiles--admin {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
-.setup {
-  margin-top: 12px;
-}
-
-.setup__list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  column-gap: 24px;
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
-}
-
-.setup__item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  margin: 0 -8px;
-  padding: 6px 8px;
-  border-radius: 4px;
-  color: var(--text);
-  font-size: 14.5px;
-  text-decoration: none;
-}
-
-.setup__item:hover {
-  background: var(--sunken);
-}
-
-.setup__item > .icon {
-  color: var(--text-3);
-}
-
-.setup__name {
-  flex: 1;
-  min-width: 0;
-}
-
-.setup__go {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: var(--accent);
-  font-size: 13.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
+/* -- charts ------------------------------------------------------------------------------- */
 
 .chart {
   container-type: inline-size;
   margin: 0;
+  padding: 18px;
 }
 
 .chart--wide {
@@ -1574,7 +1784,7 @@ textarea {
   grid-column: 1;
   grid-row: 1;
   align-self: center;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1.3;
 }
@@ -1591,6 +1801,48 @@ textarea {
   grid-column: 2;
   grid-row: 1;
   margin: -6px -8px -4px 0;
+}
+
+/* The figure a card leads with. */
+.chart__figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-bottom: 16px;
+}
+
+.chart__value {
+  font-family: var(--display);
+  font-size: 40px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.chart__unit {
+  color: var(--text-2);
+  font-size: 13.5px;
+}
+
+.chart__figure .delta {
+  flex-basis: 100%;
+  color: var(--text-2);
+}
+
+.delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.delta--up .icon {
+  color: var(--status-good);
+}
+
+.delta--down .icon {
+  color: var(--status-critical);
 }
 
 .chart__body {
@@ -1628,37 +1880,75 @@ textarea {
   font-size: 13.5px;
 }
 
-.location__figures {
+/* Fuel gauges: whole cells, so a share can be counted as well as read. */
+.meters {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 22px;
 }
 
-/* Wide card: the two figures sit beside their bar instead of above it. */
-@container (min-width: 640px) {
-  .location__body {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    column-gap: 40px;
-  }
-
-  .location__figures {
-    grid-template-columns: repeat(2, minmax(150px, auto));
-    column-gap: 32px;
-  }
-
-  .location__body .split {
-    margin-top: 0;
-  }
+.meter__title {
+  margin-bottom: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
 }
 
-.figure__label {
+.gauge {
+  display: block;
+  width: 100%;
+  height: 22px;
+}
+
+.gauge__cell {
+  fill: var(--track);
+}
+
+.gauge__hit {
+  fill: transparent;
+}
+
+.gauge__part.s1 .gauge__cell {
+  fill: var(--series-1);
+}
+
+.gauge__part.s2 .gauge__cell {
+  fill: var(--series-2);
+}
+
+.gauge__part.rest .gauge__cell {
+  fill: var(--series-other);
+}
+
+.meter__legend {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 28px;
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.meter__legend li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.meter__value {
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.meter__label {
   color: var(--text-2);
   font-size: 13px;
+}
+
+.meter__share {
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .swatch {
@@ -1676,46 +1966,11 @@ textarea {
   background: var(--series-2);
 }
 
-.figure__value {
-  margin-top: 4px;
-  font-size: 26px;
-  font-weight: 650;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
+.swatch.rest {
+  background: var(--series-other);
 }
 
-.figure__note {
-  margin-top: 2px;
-  color: var(--text-3);
-  font-size: 12.5px;
-}
-
-/* Two-part bar: thin, rounded ends, a 2px surface gap between the parts, no text. */
-.split {
-  display: flex;
-  gap: 2px;
-  height: 8px;
-  margin-top: 18px;
-  overflow: hidden;
-  border-radius: 4px;
-}
-
-.split__part {
-  display: block;
-  flex: 1 1 0;
-  min-width: 3px;
-  height: 8px;
-}
-
-.split__fill.s1 {
-  fill: var(--series-1);
-}
-
-.split__fill.s2 {
-  fill: var(--series-2);
-}
-
-/* Ranked bars: one hue; the label sits above its bar until the card is wide enough. */
+/* Ranked bars: a rank numeral, one hue; the bar runs under the name until there is room. */
 .bars {
   display: grid;
   gap: 2px;
@@ -1726,11 +1981,15 @@ textarea {
 
 .bars__row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 3px;
-  margin: 0 -6px;
-  padding: 5px 6px;
-  border-radius: 4px;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "rank label value"
+    "rank track track";
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border-radius: 6px;
   cursor: default;
 }
 
@@ -1743,22 +2002,34 @@ textarea {
   outline-offset: 0;
 }
 
+.bars__rank {
+  grid-area: rank;
+  color: var(--text-3);
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+}
+
 .bars__label {
-  font-size: 13px;
+  grid-area: label;
+  min-width: 0;
+  font-size: 13.5px;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
 .bars__track {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+  grid-area: track;
+  display: block;
+  height: 10px;
+  overflow: hidden;
+  background: var(--track);
+  border-radius: 2px;
 }
 
 .bars__bar {
   display: block;
-  flex: none;
 }
 
 .bars__fill {
@@ -1770,18 +2041,20 @@ textarea {
 }
 
 .bars__value {
-  color: var(--text-2);
-  font-size: 12.5px;
+  grid-area: value;
+  min-width: 3.2em;
+  font-size: 13px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
 
 @container (min-width: 420px) {
   .bars__row {
-    grid-template-columns: 156px minmax(0, 1fr);
-    align-items: center;
+    grid-template-columns: 22px 140px minmax(0, 1fr) auto;
+    grid-template-areas: "rank label track value";
     gap: 12px;
-    padding-block: 6px;
   }
 }
 
@@ -1827,8 +2100,17 @@ textarea {
   fill: var(--series-1);
 }
 
+.plot__mark.s2 {
+  fill: var(--series-2);
+}
+
 .plot__col:hover .plot__mark {
   opacity: 0.8;
+}
+
+.plot__band {
+  fill: var(--text);
+  fill-opacity: 0.07;
 }
 
 .plot__hit {
@@ -1850,7 +2132,7 @@ textarea {
 
 .plot__line {
   fill: none;
-  stroke-width: 2;
+  stroke-width: 2.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -1865,15 +2147,22 @@ textarea {
 
 .plot__area {
   stroke: none;
-  fill-opacity: 0.1;
 }
 
-.plot__area.s1 {
-  fill: var(--series-1);
+.plot__stop.s1 {
+  stop-color: var(--series-1);
 }
 
-.plot__area.s2 {
-  fill: var(--series-2);
+.plot__stop.s2 {
+  stop-color: var(--series-2);
+}
+
+.plot__stop--top {
+  stop-opacity: 0.3;
+}
+
+.plot__stop--end {
+  stop-opacity: 0.02;
 }
 
 /* Dots carry a 2px ring in the surface colour so they stay legible on a line. */
@@ -1917,9 +2206,9 @@ textarea {
 .legend__key,
 .tip__key {
   flex: none;
-  width: 14px;
-  height: 3px;
-  border-radius: 1.5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
 }
 
 .legend__key--s1,
@@ -1938,10 +2227,10 @@ textarea {
   top: 0;
   z-index: 60;
   max-width: min(280px, calc(100vw - 16px));
-  padding: 8px 10px;
+  padding: 9px 12px 10px;
   background: var(--tip-bg);
   border: 1px solid var(--tip-line);
-  border-radius: 4px;
+  border-radius: 8px;
   box-shadow: var(--shadow);
   color: var(--tip-text);
   font-size: 12.5px;
@@ -1956,13 +2245,15 @@ textarea {
 
 .tip__row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
 }
 
 .tip__value {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.2;
 }
 
 .tip__label,
@@ -1973,7 +2264,10 @@ textarea {
 .inline-bar__track {
   display: block;
   width: 100%;
-  height: 4px;
+  height: 6px;
+  overflow: hidden;
+  background: var(--track);
+  border-radius: 2px;
 }
 
 .inline-bar {
@@ -2038,28 +2332,18 @@ textarea {
   white-space: nowrap;
 }
 
-.table--best .best__units {
-  width: 1%;
-}
-
-/* Bars start from one shared left edge, so their lengths compare at a glance. */
-.best__bar {
-  display: inline-block;
-  width: 72px;
-  margin-right: 10px;
+.table--best td,
+.table--best th {
   vertical-align: middle;
 }
 
-.best__count {
-  display: inline-block;
-  min-width: 2.2em;
-}
-
-@media (max-width: 479.98px) {
-  .best__bar {
-    width: 40px;
-    margin-right: 6px;
-  }
+.best__rank {
+  width: 1%;
+  color: var(--text-3);
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1;
 }
 
 .best__name {
@@ -2070,7 +2354,21 @@ textarea {
 .best__about {
   display: block;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
+}
+
+.best__bar {
+  display: block;
+  max-width: 220px;
+  margin-top: 5px;
+}
+
+.best__count {
+  font-weight: 700;
+}
+
+.best__more {
+  margin: 8px 0 -6px -8px;
 }
 
 /* -- inventory --------------------------------------------------------------------------- */

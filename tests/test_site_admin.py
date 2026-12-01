@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from automotive.site_auth import verify_password
@@ -24,7 +24,8 @@ SERVICE = {"icon": "gauge", "title_ka": "დიაგნოსტიკა", "ti
 WRITES = {"save_section", "create_service", "update_service", "delete_service", "reorder",
           "add_media", "update_media", "delete_media", "create_user", "update_user",
           "set_password", "delete_user_sessions"}
-ADMIN_READS = {"list_users", "audit_rows", "trade_daily", "best_sellers", "media_bytes"}
+ADMIN_READS = {"list_users", "audit_rows", "trade_daily", "best_sellers", "trade_previous",
+               "media_bytes"}
 
 
 def hero(title_en: str = "New headline", **changes) -> dict:
@@ -705,6 +706,16 @@ class AccountTests(AdminCase):
             for days in (6, 366, "month"):
                 response = await self.call("GET", path, params={"days": days})
                 self.assertEqual(response.status_code, 422, (path, days))
+
+    async def test_sales_compare_with_the_earlier_period_only_when_records_cover_it(self):
+        self.repo.sellers = []
+        self.repo.previous = {"units": 12.0, "amount": 340.0}
+        for since_days, compared in ((59, False), (61, True)):
+            self.repo.trade = {"sales": [], "purchases": [],
+                               "since": datetime.now(UTC) - timedelta(days=since_days)}
+            report = (await self.call("GET", "/api/admin/reports/sales")).json()
+            self.assertEqual(report.get("previous"),
+                             {"units": 12.0, "amount": 340.0} if compared else None, since_days)
 
 
 if __name__ == "__main__":

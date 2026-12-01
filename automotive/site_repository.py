@@ -332,6 +332,19 @@ class SiteRepository:
             return None
         return {"sales": sales, "purchases": purchases, "since": first["since"]}
 
+    def trade_previous(self, days: int = 30) -> dict | None:
+        """Units and money sold in the ``days`` before the last ``days``."""
+        try:
+            with self._connect() as conn:
+                return conn.execute(
+                    "SELECT coalesce(sum(quantity), 0)::float8 AS units, "
+                    "coalesce(sum(amount), 0)::float8 AS amount FROM trade.sales "
+                    "WHERE period_end >= now() - make_interval(days => %s) "
+                    "AND period_end < now() - make_interval(days => %s)",
+                    (days * 2, days)).fetchone()
+        except psycopg.Error:
+            return None
+
     def best_sellers(self, days: int = 30, limit: int = 15) -> list[dict] | None:
         try:
             with self._connect() as conn:

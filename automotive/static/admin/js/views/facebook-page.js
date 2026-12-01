@@ -126,6 +126,8 @@ export function mountView(root) {
     return chartCard({
       id: 'fb-followers', title: t('fb.page.followers_title'),
       subtitle: t('fb.page.followers_subtitle'), tableMode: state.tableMode,
+      figure: days.length >= 2
+        ? { value: num(values[values.length - 1]), unit: t('fb.page.followers') } : null,
       table: days.length ? {
         columns: [{ label: t('common.day') }, { label: t('fb.page.followers'), numeric: true }],
         rows: days.map((day, index) => [dayLabel(day, true), num(values[index])]),
@@ -158,6 +160,10 @@ export function mountView(root) {
     return chartCard({
       id: 'fb-views', title: t('fb.page.views_title'), subtitle: t('fb.page.views_subtitle'),
       tableMode: state.tableMode,
+      figure: days.length >= 2 ? {
+        value: num(series[0].values.reduce((total, value) => total + value, 0)),
+        unit: t('fb.page.views'),
+      } : null,
       table: days.length ? {
         columns: [{ label: t('common.day') },
           ...series.map((item) => ({ label: item.name, numeric: true }))],

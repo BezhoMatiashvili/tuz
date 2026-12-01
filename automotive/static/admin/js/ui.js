@@ -241,6 +241,24 @@ export function pageHead(title, ...actions) {
     actions.length ? h('div', { class: 'page-head__actions' }, actions) : null);
 }
 
+/**
+ * The dark headline band: the page title, a few status lines and up to four big figures,
+ * each {label, value, extra, note}. A null value is still loading.
+ */
+export function band(title, { meta, figures } = {}) {
+  return h('header', { class: 'band' },
+    h('div', { class: 'band__top' },
+      h('h1', { class: 'page-head__title band__title', tabindex: '-1', text: title }),
+      meta && h('div', { class: 'band__meta' }, meta)),
+    figures && h('dl', { class: 'band__figures' }, figures.map((figure) => h('div', { class: 'band__figure' },
+      h('dt', { class: 'band__label', text: figure.label }),
+      figure.value === null || figure.value === undefined
+        ? h('dd', { class: 'band__value' }, skeleton('value'))
+        : h('dd', { class: 'band__value', text: figure.value }),
+      figure.extra && h('dd', { class: 'band__extra' }, figure.extra),
+      figure.note && h('dd', { class: 'band__note', text: figure.note })))));
+}
+
 export function card(props, ...children) {
   const { class: extra, ...rest } = props || {};
   return h('section', { class: ['card', extra], ...rest }, children);
