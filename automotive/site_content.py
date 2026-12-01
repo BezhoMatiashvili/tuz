@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any
 
+from automotive.offers import AMOUNT
+
 LOGGER = logging.getLogger(__name__)
 LANGUAGES = ("ka", "en")
 PHONE = r"^\+?[0-9][0-9 ()-]{5,23}$"
@@ -246,6 +248,8 @@ SERVICE_ICONS = ("wrench", "gauge", "drop", "disc", "steering-wheel", "engine", 
                  "package", "tire", "car-battery", "fan", "snowflake", "lightning", "headlights",
                  "toolbox", "car-profile", "gas-pump", "thermometer", "shield-check", "sparkle")
 SERVICE_LIMITS = {"title_ka": 60, "title_en": 60, "summary_ka": 200, "summary_en": 200}
+WEEK = ("mo", "tu", "we", "th", "fr", "sa", "su")
+CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]|24:00")
 
 
 def _clean_text(value: Any, field: Field, errors: dict, path: str,
@@ -337,6 +341,8 @@ def clean_service(payload: Any) -> tuple[dict, dict[str, str]]:
         result[name] = _clean_text(payload.get(name), field, errors, name)
         if name.startswith("title") and not result[name] and name not in errors:
             errors[name] = "REQUIRED"
+        elif name.startswith("title") and AMOUNT.search(result[name]):
+            errors[name] = "HAS_AMOUNT"  # the price has its own field
     icon = payload.get("icon", "wrench")
     if icon not in SERVICE_ICONS:
         errors["icon"] = "INVALID"
@@ -353,7 +359,42 @@ def clean_service(payload: Any) -> tuple[dict, dict[str, str]]:
     if not isinstance(published, bool):
         errors["is_published"] = "INVALID"
     result["is_published"] = published is True
+    _service_extras(payload, result, errors)
     return result, errors
+
+
+def _service_extras(payload: dict, result: dict, errors: dict) -> None:
+    """What the bot may say about a service. Only what was sent is written, so a dashboard tab
+    older than these fields does not reset them."""
+    for name in ("price_is_fixed", "is_paused"):
+        if name in payload:
+            if not isinstance(payload[name], bool):
+                errors[name] = "INVALID"
+            result[name] = payload[name] is True
+    if "duration_minutes" in payload:
+        minutes = payload["duration_minutes"]
+        result["duration_minutes"] = None
+        if isinstance(minutes, int) and not isinstance(minutes, bool) and 5 <= minutes <= 1440:
+            result["duration_minutes"] = minutes
+        elif minutes not in (None, ""):
+            errors["duration_minutes"] = "INVALID"
+    if "hours" in payload:
+        # {"mo": ["10:00", "19:00"], ...}: a day that is not listed is a day without the work.
+        hours = payload["hours"]
+        result["hours"] = {}
+        if not isinstance(hours, dict) or not set(hours) <= set(WEEK):
+            errors["hours"] = "INVALID"
+            return
+        for day in WEEK:
+            if day not in hours:
+                continue
+            span = hours[day]
+            if (isinstance(span, list) and len(span) == 2
+                    and all(isinstance(value, str) and CLOCK.fullmatch(value) for value in span)
+                    and span[0] < span[1] and span[0] != "24:00"):
+                result["hours"][day] = list(span)
+            else:
+                errors[f"hours.{day}"] = "INVALID"
 
 
 def describe_schema() -> dict:
@@ -433,6 +474,8 @@ def default_snapshot() -> dict:
     return {"sections": copy.deepcopy(DEFAULT_SECTIONS),
             "versions": dict.fromkeys(DEFAULT_SECTIONS, 0),
             "services": [{**service, "service_id": index, "price_from": None,
+                          "price_is_fixed": False, "duration_minutes": None, "hours": {},
+                          "is_paused": False,
                           "position": index, "is_published": True, "version": 1}
                          for index, service in enumerate(DEFAULT_SERVICES, start=1)],
             "media": [], "source": "defaults"}

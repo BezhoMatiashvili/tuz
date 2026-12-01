@@ -26,7 +26,7 @@ const SETUP_LINKS = {
   address: '/admin/content/texts/brand?focus=address',
   hours: '/admin/content/texts/brand?focus=hours',
   milestones: '/admin/content/texts/story?focus=milestones',
-  service_prices: '/admin/content/services',
+  service_prices: '/admin/offers/services',
 };
 
 function sum(values) {

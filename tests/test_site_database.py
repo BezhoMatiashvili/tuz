@@ -27,9 +27,15 @@ MIGRATIONS = sorted(path.name.removesuffix(".up.sql")
                     for path in (ROOT / "migrations").glob("*.up.sql"))
 SITE_UP = (ROOT / "migrations/0012_garage_site.up.sql").read_text(encoding="utf-8")
 SITE_DOWN = (ROOT / "migrations/0012_garage_site.down.sql").read_text(encoding="utf-8")
+OFFERS_UP = (ROOT / "migrations/0024_offers.up.sql").read_text(encoding="utf-8")
+OFFERS_DOWN = (ROOT / "migrations/0024_offers.down.sql").read_text(encoding="utf-8")
+# Every migration after 0012 that builds in schema garage, which 0012's down script drops.
+GARAGE_LATER = [name for name in MIGRATIONS if name > "0012_garage_site"
+                and "garage." in (ROOT / f"migrations/{name}.up.sql").read_text(encoding="utf-8")]
 ROLES_SQL = (ROOT / "ops/sql/provision_automotive_roles.sql").read_text(encoding="utf-8")
 OWNER = "warehouse_migration_owner"
 TABLES = ("staff_users", "staff_sessions", "site_sections", "services", "media", "audit_log")
+OFFER_TABLES = ("discounts", "bundles")  # migration 0024
 # Migration 0013 (Garage on Facebook) adds these to schema garage; tests/test_meta_* cover them.
 META_TABLES = ("meta_inbox", "meta_settings", "meta_page", "meta_tokens", "messenger_threads",
                "messenger_messages", "messenger_replies", "meta_comments", "meta_page_daily",
@@ -63,7 +69,7 @@ class GarageSiteDatabaseTests(unittest.TestCase):
         cls.roles = {key: cls.create_role(key, capability) for key, capability in (
             ("member", "garage_site"), ("runtime", "automotive_runtime"),
             ("enrichment", "automotive_enrichment"), ("crawler", "parts_crawler"),
-            ("outsider", None))}
+            ("outsider", None), ("bot", "garage_messenger"))}
         cls.site = cls.repository(cls.roles["member"])
 
     @classmethod
@@ -126,7 +132,8 @@ class GarageSiteDatabaseTests(unittest.TestCase):
         with psycopg.connect(self.url) as connection:
             connection.execute(
                 "TRUNCATE garage.staff_users, garage.staff_sessions, garage.site_sections, "
-                "garage.services, garage.media, garage.audit_log RESTART IDENTITY CASCADE")
+                "garage.services, garage.media, garage.audit_log, garage.discounts, "
+                "garage.bundles RESTART IDENTITY CASCADE")
 
     def assert_denied(self, role: str, statement: str, url: str | None = None) -> None:
         with self.acting_as(role, url) as connection:
@@ -149,7 +156,7 @@ class GarageSiteDatabaseTests(unittest.TestCase):
             public_usage = connection.execute(
                 "SELECT has_schema_privilege('public', 'garage', 'USAGE')").fetchone()[0]
         self.assertEqual(recorded, MIGRATIONS)
-        self.assertEqual(tables, set(TABLES) | set(META_TABLES))
+        self.assertEqual(tables, set(TABLES) | set(OFFER_TABLES) | set(META_TABLES))
         self.assertEqual(unprotected, [])  # row-level security on every table
         self.assertFalse(public_usage)
 
@@ -214,6 +221,11 @@ class GarageSiteDatabaseTests(unittest.TestCase):
                 connection.execute(SITE_DOWN)  # nothing left to remove: still succeeds
             finally:
                 connection.execute(SITE_UP)
+                # The later garage migrations went with the schema: run them again.
+                connection.execute(
+                    "DELETE FROM public.warehouse_schema_migrations WHERE version = ANY(%s)",
+                    (GARAGE_LATER,))
+                apply_migrations_on_connection(connection)
             reads_sync_again = connection.execute(
                 "SELECT has_table_privilege('garage_site', "
                 "'warehouse.warehouse_sync_runs', 'SELECT')").fetchone()[0]
@@ -397,6 +409,84 @@ class GarageSiteDatabaseTests(unittest.TestCase):
             site.create_service({**fields, "title_en": ""})
         with self.assertRaises(KeyError):
             site.reorder("staff_users", [1])  # only the two orderable tables
+
+    def test_offers_are_written_by_the_site_read_by_the_bot_and_closed_to_others(self):
+        site, bot = self.site, self.repository(self.roles["bot"])
+        service = site.create_service({"title_ka": "ა", "title_en": "Oil change",
+                                       "price_from": 30, "price_is_fixed": True,
+                                       "duration_minutes": 30,
+                                       "hours": {"mo": ["10:00", "19:00"]}})
+        self.assertEqual((service["price_is_fixed"], service["duration_minutes"],
+                          service["hours"], service["is_paused"]),
+                         (True, 30, {"mo": ["10:00", "19:00"]}, False))
+        paused = site.update_service(service["service_id"], {"is_paused": True, "hours": {}}, 1)
+        self.assertEqual((paused["is_paused"], paused["hours"]), (True, {}))
+        sale = site.create_offer("discounts", {
+            "title_ka": "ა", "title_en": "Sale", "kind": "percent", "percent": 12.5,
+            "items": [{"id": "p", "name": "Part"}], "starts_at": None,
+            "ends_at": None, "is_published": True})
+        self.assertEqual((sale["percent"], sale["items"], sale["version"]),
+                         (12.5, [{"id": "p", "name": "Part"}], 1))
+        pack = {"title_ka": "ა", "title_en": "Pack", "cars": "", "price": 99.9, "lines": [
+            {"kind": "service", "service_id": service["service_id"]}],
+            "starts_at": None, "ends_at": None, "is_published": False}
+        first, second = site.create_offer("bundles", pack), site.create_offer("bundles", pack)
+        self.assertEqual((first["position"], second["position"], first["price"]), (1, 2, 99.9))
+        changed = site.update_offer("bundles", first["bundle_id"], {"price": 89}, 1)
+        self.assertEqual((changed["price"], changed["version"]), (89.0, 2))
+        with self.assertRaises(Conflict):
+            site.update_offer("bundles", first["bundle_id"], pack, 1)
+        self.assertIsNone(site.update_offer("bundles", 999_999, pack, 1))
+        with self.assertRaises(Conflict):
+            site.delete_service(service["service_id"])
+        for repository in (site, bot):
+            data = repository.load_offers()
+            self.assertEqual([len(data[key]) for key in ("discounts", "bundles", "services")],
+                             [1, 2, 1])
+        for table in OFFER_TABLES:
+            self.assert_denied(self.roles["bot"], f"DELETE FROM garage.{table}")
+            for role in ("runtime", "enrichment", "crawler", "outsider"):
+                self.assert_denied(self.roles[role], f"SELECT * FROM garage.{table}")
+        self.assertTrue(site.delete_offer("bundles", first["bundle_id"]))
+        self.assertTrue(site.delete_offer("bundles", second["bundle_id"]))
+        self.assertFalse(site.delete_offer("bundles", second["bundle_id"]))
+        self.assertTrue(site.delete_service(service["service_id"]))
+        with self.assertRaises(errors.CheckViolation):
+            site.create_offer("discounts", {
+                "title_ka": "ა", "title_en": "Sale", "kind": "price", "percent": 5,
+                "items": [], "is_published": False})
+
+    def test_the_release_before_0024_still_works_with_its_service_columns(self):
+        # Rolling the code back keeps the schema: its inserts name only the older columns.
+        with self.acting_as(self.roles["member"]) as connection:
+            connection.execute(
+                "INSERT INTO garage.services (icon, title_ka, title_en, summary_ka, summary_en, "
+                "price_from, is_published, position) VALUES ('wrench', 'a', 'b', '', '', 5, "
+                "true, 1)")
+            row = connection.execute(
+                "SELECT service_id, price_from::float8, is_published, version "
+                "FROM garage.services").fetchone()
+        self.assertEqual(row[1:], (5.0, True, 1))
+
+    def test_offers_migration_goes_down_and_up_again(self):
+        self.site.create_service({"title_ka": "ა", "title_en": "Kept"})
+        with psycopg.connect(self.url) as connection:
+            try:
+                connection.execute(OFFERS_DOWN)
+                gone = connection.execute(
+                    "SELECT to_regclass('garage.bundles'), to_regclass('garage.discounts')"
+                ).fetchone()
+                kept = connection.execute("SELECT title_en FROM garage.services").fetchall()
+                columns = {row[0] for row in connection.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'garage' AND table_name = 'services'")}
+                connection.execute("SELECT garage.meta_provision()")  # 0023's body again
+            finally:
+                connection.execute(OFFERS_UP)
+        self.assertEqual((gone, kept), ((None, None), [("Kept",)]))
+        self.assertFalse({"hours", "is_paused", "price_is_fixed"} & columns)
+        self.assertEqual(self.site.load_offers()["bundles"], [])
+        self.assertEqual(self.repository(self.roles["bot"]).load_offers()["discounts"], [])
 
     def test_site_role_manages_gallery_images(self):
         site = self.site

@@ -16,7 +16,8 @@ import anyio
 import psycopg
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 
-from automotive import oil_catalog, prompt_library, site_media, site_reports
+from automotive import offers, oil_catalog, prompt_library, site_media, site_reports
+from automotive.assistant_oil_quote import is_oil
 from automotive.repository import DatabaseNotConfigured
 from automotive.site_auth import ROLES, USERNAME, hash_password, password_problem
 from automotive.site_catalog import Catalog
@@ -24,6 +25,8 @@ from automotive.site_content import SECTIONS, clean, clean_service, describe_sch
 from automotive.site_repository import Conflict, LastAdmin
 
 Payload = Annotated[dict[str, Any], Body()]
+ITEMS_PAGE = 20
+OFFER_ID = {"bundles": "bundle_id", "discounts": "discount_id"}
 
 
 def _fail(status: int, code: str, fields: dict | None = None) -> HTTPException:
@@ -87,7 +90,8 @@ def _prompt_meta(item: prompt_library.Prompt, row: dict | None) -> dict:
 
 def build_admin_router(*, auth: Any, repository: Any, content: Any, catalog_store: Any,
                        settings: Any, media_cache: Any = None,
-                       prompts: Any = None, inventory_repository: Any = None) -> APIRouter:
+                       prompts: Any = None, inventory_repository: Any = None,
+                       offer_store: Any = None) -> APIRouter:
     router = APIRouter(prefix="/api/admin", include_in_schema=False)
 
     def changed(user: dict, request: Request, action: str, target: str = "",
@@ -95,6 +99,8 @@ def build_admin_router(*, auth: Any, repository: Any, content: Any, catalog_stor
         # The write is already stored, so the caches go first: if the audit insert fails,
         # the editor must not keep reading (and conflicting with) the old version.
         content.invalidate()
+        if offer_store is not None:
+            offer_store.invalidate()
         if media_cache is not None:
             media_cache.clear()
         repository.audit(user, action, target, detail, _address(request))
@@ -229,7 +235,11 @@ def build_admin_router(*, auth: Any, repository: Any, content: Any, catalog_stor
     @router.delete("/services/{service_id}", status_code=204)
     def delete_service(service_id: int, request: Request) -> None:
         user = _admin(request)
-        if not repository.delete_service(service_id):
+        try:
+            deleted = repository.delete_service(service_id)
+        except Conflict:
+            raise _fail(409, "IN_USE") from None
+        if not deleted:
             raise _fail(404, "NOT_FOUND")
         changed(user, request, "service.deleted", str(service_id))
 
@@ -238,6 +248,142 @@ def build_admin_router(*, auth: Any, repository: Any, content: Any, catalog_stor
         user = _admin(request)
         repository.reorder("services", _ids(payload))
         changed(user, request, "service.reordered")
+
+    # -- offers: discounts and bundles ----------------------------------------------------
+
+    def loaded_catalog() -> Catalog:
+        """Offers name inventory rows, so nothing is checked against a list not yet read."""
+        if not catalog_store.loaded:
+            raise _fail(503, "CATALOG_LOADING")
+        return catalog_store.current()
+
+    def clean_offer(kind: str, payload: Any, data: dict) -> tuple[dict, dict]:
+        catalog = loaded_catalog()
+        if kind == "discounts":
+            return offers.clean_discount(payload, catalog)
+        return offers.clean_bundle(payload, catalog,
+                                   {row["service_id"] for row in data["services"]})
+
+    @router.get("/offers")
+    def read_offers(request: Request) -> dict:
+        _admin(request)
+        return {**offers.overview(repository.load_offers(), catalog_store.current()),
+                "catalog_ready": catalog_store.loaded}
+
+    @router.get("/items")
+    def items(request: Request, q: Annotated[str, Query(max_length=80)] = "",
+              kind: Annotated[str, Query(pattern="^(all|oil|part)$")] = "all",
+              page: Annotated[int, Query(ge=1, le=500)] = 1) -> dict:
+        """The picker of the Offers editors: rows with their ids and what customers pay."""
+        _admin(request)
+        catalog = loaded_catalog()
+        rows = catalog.find(q)
+        if kind != "all":
+            rows = [row for row in rows if is_oil(row.name) == (kind == "oil")]
+        book = offers.PriceBook(repository.load_offers()["discounts"])
+        start = (page - 1) * ITEMS_PAGE
+        return {"items": [offers.item_view(row, book)
+                          for row in rows[start:start + ITEMS_PAGE]],
+                "total": len(rows), "page": page, "has_more": start + ITEMS_PAGE < len(rows)}
+
+    @router.post("/offers/preview")
+    def preview_offer(payload: Payload, request: Request) -> dict:
+        """What an unsaved discount or bundle would look like: nothing is written."""
+        _admin(request)
+        kind = payload.get("kind")
+        if kind not in OFFER_ID:
+            raise _fail(422, "INVALID_FIELDS", {"kind": "INVALID"})
+        data = repository.load_offers()
+        fields, errors = clean_offer(kind, payload.get("document"), data)
+        if not fields:
+            raise _fail(422, "INVALID_FIELDS", errors)
+        catalog = catalog_store.current()
+        book = offers.PriceBook(data["discounts"])
+        row = {**fields, OFFER_ID[kind]: None, "version": 0}
+        if kind == "discounts":
+            return {"errors": errors, "view": offers.discount_view(row, catalog, book)}
+        services = {service["service_id"]: service for service in data["services"]}
+        view = offers.bundle_view({**row, "price": row["price"] or 0}, catalog, services, book)
+        return {"errors": errors, "view": view,
+                "message": {language: offers.bundle_message(view, language)
+                            for language in ("ka", "en")} if row["price"] else None}
+
+    def save_offer(kind: str, offer_id: int | None, payload: dict, request: Request) -> dict:
+        user = _admin(request)
+        version = _version(payload) if offer_id is not None else 0
+        fields, errors = clean_offer(kind, payload, repository.load_offers())
+        if errors:
+            raise _fail(422, "INVALID_FIELDS", errors)
+        noun = kind.removesuffix("s")
+        if offer_id is None:
+            row = repository.create_offer(kind, fields)
+            changed(user, request, f"{noun}.created", str(row[OFFER_ID[kind]]))
+        else:
+            try:
+                row = repository.update_offer(kind, offer_id, fields, version)
+            except Conflict:
+                raise _fail(409, "VERSION_CONFLICT") from None
+            if row is None:
+                raise _fail(404, "NOT_FOUND")
+            changed(user, request, f"{noun}.saved", str(offer_id),
+                    {"published": fields["is_published"]})
+        return {"id": row[OFFER_ID[kind]], "version": row["version"]}
+
+    def switch_offer(kind: str, offer_id: int, payload: dict, request: Request) -> dict:
+        """On or off without re-checking the offer: one that no longer passes (a list price
+        fell below its new price) can still be switched off."""
+        user = _admin(request)
+        version = _version(payload)
+        published = payload.get("is_published")
+        if not isinstance(published, bool):
+            raise _fail(422, "INVALID_FIELDS", {"is_published": "INVALID"})
+        try:
+            row = repository.update_offer(kind, offer_id, {"is_published": published}, version)
+        except Conflict:
+            raise _fail(409, "VERSION_CONFLICT") from None
+        if row is None:
+            raise _fail(404, "NOT_FOUND")
+        changed(user, request, f"{kind.removesuffix('s')}.saved", str(offer_id),
+                {"published": published})
+        return {"id": offer_id, "version": row["version"]}
+
+    def delete_offer(kind: str, offer_id: int, request: Request) -> None:
+        user = _admin(request)
+        if not repository.delete_offer(kind, offer_id):
+            raise _fail(404, "NOT_FOUND")
+        changed(user, request, f"{kind.removesuffix('s')}.deleted", str(offer_id))
+
+    @router.post("/bundles", status_code=201)
+    def create_bundle(payload: Payload, request: Request) -> dict:
+        return save_offer("bundles", None, payload, request)
+
+    @router.put("/bundles/{offer_id}")
+    def update_bundle(offer_id: int, payload: Payload, request: Request) -> dict:
+        return save_offer("bundles", offer_id, payload, request)
+
+    @router.put("/bundles/{offer_id}/published")
+    def switch_bundle(offer_id: int, payload: Payload, request: Request) -> dict:
+        return switch_offer("bundles", offer_id, payload, request)
+
+    @router.delete("/bundles/{offer_id}", status_code=204)
+    def delete_bundle(offer_id: int, request: Request) -> None:
+        delete_offer("bundles", offer_id, request)
+
+    @router.post("/discounts", status_code=201)
+    def create_discount(payload: Payload, request: Request) -> dict:
+        return save_offer("discounts", None, payload, request)
+
+    @router.put("/discounts/{offer_id}")
+    def update_discount(offer_id: int, payload: Payload, request: Request) -> dict:
+        return save_offer("discounts", offer_id, payload, request)
+
+    @router.put("/discounts/{offer_id}/published")
+    def switch_discount(offer_id: int, payload: Payload, request: Request) -> dict:
+        return switch_offer("discounts", offer_id, payload, request)
+
+    @router.delete("/discounts/{offer_id}", status_code=204)
+    def delete_discount(offer_id: int, request: Request) -> None:
+        delete_offer("discounts", offer_id, request)
 
     # -- gallery -------------------------------------------------------------------------
 

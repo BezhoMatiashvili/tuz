@@ -20,6 +20,7 @@ from automotive.live_store import LiveStore
 from automotive.live_web import LiveRecorder
 from automotive.media_reader import MediaReader
 from automotive.meta_db import MetaDatabase
+from automotive.offers import OfferStore
 from automotive.prompt_library import PromptStore
 from automotive.rules import Rules
 from automotive.site_admin import build_admin_router
@@ -47,6 +48,7 @@ class SiteContext:
     catalog_store: CatalogStore
     chat: Any
     pages: Pages
+    offers: OfferStore
 
 
 def check_serving(settings: Any) -> None:
@@ -114,6 +116,7 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
     auth = SiteAuth(site_repository,
                     secure_cookies=any(origin.startswith("https://") for origin in origins))
     content = SiteContent(site_repository)
+    offer_store = OfferStore(site_repository)  # discounts and bundles, as customers see them
     # The owner's prompt edits (dashboard > Prompts), on the site's own login. The chat service
     # carries them, so the staff chat and the public widget send the edited texts.
     prompts = overrides["prompts"] if "prompts" in overrides else _prompt_store(settings)
@@ -184,7 +187,8 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
     app.include_router(build_auth_router(auth))
     app.include_router(build_admin_router(
         auth=auth, repository=site_repository, content=content, catalog_store=catalog_store,
-        settings=settings, media_cache=media, prompts=prompts, inventory_repository=repository))
+        settings=settings, media_cache=media, prompts=prompts, inventory_repository=repository,
+        offer_store=offer_store))
     app.include_router(build_meta_admin_router(settings, **overrides.get("meta", {})))
     app.include_router(build_meta_activity_router(settings, **overrides.get("meta_activity", {})))
     app.include_router(build_live_router(live_store))
@@ -204,6 +208,7 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
     # Added last, so it is the outermost middleware and runs before ``protections``.
     app.add_middleware(SiteGuard, auth=auth, settings=settings,
                        buckets=overrides.get("buckets"))
-    context = SiteContext(site_repository, auth, content, catalog_store, chat, pages)
+    context = SiteContext(site_repository, auth, content, catalog_store, chat, pages,
+                          offer_store)
     app.state.site = context
     return context

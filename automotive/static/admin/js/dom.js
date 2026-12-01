@@ -139,6 +139,7 @@ const ICONS = {
   speaker: ['M4 9.5h3.5L12 6v12l-4.5-3.5H4z', 'M15.5 9.5a3.5 3.5 0 0 1 0 5', 'M18 7a7 7 0 0 1 0 10'],
   'speaker-off': ['M4 9.5h3.5L12 6v12l-4.5-3.5H4z', 'M16 9.5l5 5', 'M21 9.5l-5 5'],
   close: ['M6 6l12 12', 'M18 6 6 18'],
+  tag: ['M3.5 12.5v-8a1 1 0 0 1 1-1h8l8 8-9 9z', 'M8.5 8.5h.01'],
 };
 
 // Status glyphs are filled shapes with a contrasting mark, so they read by shape as well

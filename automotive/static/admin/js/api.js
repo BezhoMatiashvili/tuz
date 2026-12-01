@@ -217,6 +217,8 @@ export function describeError(error) {
     INVALID_FIELDS: 'error.invalid',
     INVALID_REQUEST: 'error.invalid',
     INVALID_IMAGE: 'gallery.err_invalid',
+    IN_USE: 'offers.in_use',
+    CATALOG_LOADING: 'offers.not_ready',
   };
   if (byCode[error.code]) {
     return t(byCode[error.code]);
@@ -260,6 +262,17 @@ export const api = {
   updateService: (id, fields) => request('PUT', `/api/admin/services/${id}`, { body: fields }),
   deleteService: (id) => request('DELETE', `/api/admin/services/${id}`),
   orderServices: (ids) => request('POST', '/api/admin/services/order', { body: { ids } }),
+
+  offers: (signal) => request('GET', '/api/admin/offers', { signal }),
+  items: (query, signal) => request('GET', '/api/admin/items', { query, signal }),
+  // Nothing is written: a POST only because the unsaved offer travels in the body.
+  previewOffer: (kind, document, signal) => request('POST', '/api/admin/offers/preview',
+    { body: { kind, document }, signal }),
+  createOffer: (kind, fields) => request('POST', `/api/admin/${kind}`, { body: fields }),
+  updateOffer: (kind, id, fields) => request('PUT', `/api/admin/${kind}/${id}`, { body: fields }),
+  switchOffer: (kind, id, version, published) => request('PUT', `/api/admin/${kind}/${id}/published`,
+    { body: { version, is_published: published } }),
+  deleteOffer: (kind, id) => request('DELETE', `/api/admin/${kind}/${id}`),
 
   media: (signal) => request('GET', '/api/admin/media', { signal }),
   uploadMedia: (file, type, onProgress) => upload('/api/admin/media', file, type, onProgress),

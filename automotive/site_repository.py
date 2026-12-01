@@ -16,12 +16,26 @@ from psycopg.types.json import Jsonb
 USER_COLUMNS = ("user_id, username, display_name, role, is_active, created_at, updated_at, "
                 "password_changed_at, last_login_at")
 SERVICE_COLUMNS = ("service_id, icon, title_ka, title_en, summary_ka, summary_en, "
-                   "price_from::float8 AS price_from, position, is_published, version, "
-                   "updated_at")
+                   "price_from::float8 AS price_from, price_is_fixed, duration_minutes, hours, "
+                   "is_paused, position, is_published, version, updated_at")
+DISCOUNT_COLUMNS = ("discount_id, title_ka, title_en, kind, percent::float8 AS percent, "
+                    "items, starts_at, ends_at, is_published, version, updated_at")
+BUNDLE_COLUMNS = ("bundle_id, title_ka, title_en, cars, price::float8 AS price, lines, "
+                  "starts_at, ends_at, is_published, position, version, updated_at")
 MEDIA_COLUMNS = ("media_id, sha256, content_type, width, height, alt_ka, alt_en, position, "
                  "is_published, created_at, octet_length(data) AS byte_size")
 SERVICE_FIELDS = ("icon", "title_ka", "title_en", "summary_ka", "summary_en", "price_from",
-                  "is_published")
+                  "is_published", "price_is_fixed", "duration_minutes", "hours", "is_paused")
+# The two kinds of offer: (identifier column, columns read, fields written).
+OFFERS = {
+    "discounts": ("discount_id", DISCOUNT_COLUMNS,
+                  ("title_ka", "title_en", "kind", "percent", "items", "starts_at", "ends_at",
+                   "is_published")),
+    "bundles": ("bundle_id", BUNDLE_COLUMNS,
+                ("title_ka", "title_en", "cars", "price", "lines", "starts_at", "ends_at",
+                 "is_published")),
+}
+JSON_FIELDS = ("hours", "items", "lines")
 MEDIA_FIELDS = ("alt_ka", "alt_en", "is_published")
 USER_FIELDS = ("display_name", "role", "is_active")
 
@@ -38,13 +52,17 @@ class LastAdmin(RuntimeError):
     """The change would leave the dashboard without an active admin."""
 
 
+def _values(fields: dict[str, Any], names: list[str]) -> list:
+    return [Jsonb(fields[name]) if name in JSON_FIELDS else fields[name] for name in names]
+
+
 def _assignments(fields: dict[str, Any], allowed: tuple[str, ...]) -> tuple[sql.Composed, list]:
     names = [name for name in allowed if name in fields]
     if not names:
         raise ValueError("No editable fields were supplied")
     clause = sql.SQL(", ").join(
         sql.SQL("{} = %s").format(sql.Identifier(name)) for name in names)
-    return clause, [fields[name] for name in names]
+    return clause, _values(fields, names)
 
 
 class SiteRepository:
@@ -211,7 +229,7 @@ class SiteRepository:
                 .format(sql.SQL(", ").join(map(sql.Identifier, names)),
                         sql.SQL(", ").join(sql.Placeholder() for _ in names),
                         sql.SQL(SERVICE_COLUMNS)),
-                (*[fields[name] for name in names], position)).fetchone()
+                (*_values(fields, names), position)).fetchone()
 
     def update_service(self, service_id: int, fields: dict[str, Any],
                        expected_version: int) -> dict | None:
@@ -230,9 +248,70 @@ class SiteRepository:
             return row
 
     def delete_service(self, service_id: int) -> bool:
+        """Conflict("in_use") while a bundle holds the service."""
         with self._connect() as conn:
+            if conn.execute("SELECT 1 FROM garage.bundles WHERE lines @> %s LIMIT 1",
+                            (Jsonb([{"kind": "service", "service_id": service_id}]),)).fetchone():
+                raise Conflict("in_use")
             return bool(conn.execute("DELETE FROM garage.services WHERE service_id = %s",
                                      (service_id,)).rowcount)
+
+    # -- offers ------------------------------------------------------------------------
+
+    def load_offers(self) -> dict:
+        """Discounts, bundles and services, in one connection."""
+        with self._connect() as conn:
+            discounts = conn.execute(
+                sql.SQL("SELECT {} FROM garage.discounts ORDER BY discount_id DESC")
+                .format(sql.SQL(DISCOUNT_COLUMNS))).fetchall()
+            bundles = conn.execute(
+                sql.SQL("SELECT {} FROM garage.bundles ORDER BY position, bundle_id")
+                .format(sql.SQL(BUNDLE_COLUMNS))).fetchall()
+            services = conn.execute(
+                sql.SQL("SELECT {} FROM garage.services ORDER BY position, service_id")
+                .format(sql.SQL(SERVICE_COLUMNS))).fetchall()
+        return {"discounts": discounts, "bundles": bundles, "services": services}
+
+    def create_offer(self, kind: str, fields: dict[str, Any]) -> dict:
+        _, columns, allowed = OFFERS[kind]
+        names = [name for name in allowed if name in fields]
+        extra, values = [], _values(fields, names)
+        with self._connect() as conn:
+            if kind == "bundles":
+                extra = ["position"]
+                values.append(conn.execute(
+                    "SELECT coalesce(max(position), 0) + 1 AS next FROM garage.bundles",
+                ).fetchone()["next"])
+            return conn.execute(
+                sql.SQL("INSERT INTO garage.{} ({}) VALUES ({}) RETURNING {}").format(
+                    sql.Identifier(kind),
+                    sql.SQL(", ").join(map(sql.Identifier, names + extra)),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in values),
+                    sql.SQL(columns)), values).fetchone()
+
+    def update_offer(self, kind: str, offer_id: int, fields: dict[str, Any],
+                     expected_version: int) -> dict | None:
+        """None when the row is gone; Conflict when someone else saved first."""
+        key, columns, allowed = OFFERS[kind]
+        clause, values = _assignments(fields, allowed)
+        with self._connect() as conn:
+            row = conn.execute(
+                sql.SQL("UPDATE garage.{} SET {}, version = version + 1, updated_at = now() "
+                        "WHERE {} = %s AND version = %s RETURNING {}").format(
+                    sql.Identifier(kind), clause, sql.Identifier(key), sql.SQL(columns)),
+                (*values, offer_id, expected_version)).fetchone()
+            if row is None and conn.execute(
+                    sql.SQL("SELECT 1 FROM garage.{} WHERE {} = %s").format(
+                        sql.Identifier(kind), sql.Identifier(key)), (offer_id,)).fetchone():
+                raise Conflict("version")
+            return row
+
+    def delete_offer(self, kind: str, offer_id: int) -> bool:
+        key = OFFERS[kind][0]
+        with self._connect() as conn:
+            return bool(conn.execute(
+                sql.SQL("DELETE FROM garage.{} WHERE {} = %s").format(
+                    sql.Identifier(kind), sql.Identifier(key)), (offer_id,)).rowcount)
 
     def reorder(self, table: str, identifiers: list[int]) -> None:
         """Set positions from the given id order; ids not listed keep their place."""

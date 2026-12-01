@@ -41,6 +41,7 @@ from automotive.site_guard import (
 from automotive.site_pages import Assets
 from automotive.site_repository import (
     MEDIA_FIELDS,
+    OFFERS,
     SERVICE_FIELDS,
     USER_FIELDS,
     Conflict,
@@ -105,6 +106,8 @@ class FakeSiteRepository:
         self.sections: dict[str, dict] = {}
         self.services: dict[int, dict] = {}
         self.media: dict[int, dict] = {}
+        self.discounts: dict[int, dict] = {}
+        self.bundles: dict[int, dict] = {}
         self.audits: list[dict] = []
         self.calls: list[str] = []
         self.failing: set[str] = set()
@@ -243,6 +246,7 @@ class FakeSiteRepository:
         self.services[service_id] = {
             "service_id": service_id, "icon": "wrench", "title_ka": "", "title_en": "",
             "summary_ka": "", "summary_en": "", "price_from": None, "position": position,
+            "price_is_fixed": False, "duration_minutes": None, "hours": {}, "is_paused": False,
             "is_published": True, "version": 1, "updated_at": STAMP,
             **{key: fields[key] for key in SERVICE_FIELDS if key in fields}}
         return dict(self.services[service_id])
@@ -261,7 +265,50 @@ class FakeSiteRepository:
 
     def delete_service(self, service_id: int) -> bool:
         self._call("delete_service")
+        if any(line.get("service_id") == service_id and line.get("kind") == "service"
+               for row in self.bundles.values() for line in row["lines"]):
+            raise Conflict("in_use")
         return self.services.pop(service_id, None) is not None
+
+    # -- offers ------------------------------------------------------------------------
+
+    def _offers(self, kind: str) -> dict[int, dict]:
+        return {"discounts": self.discounts, "bundles": self.bundles}[kind]
+
+    def load_offers(self) -> dict:
+        self._call("load_offers")
+        return copy.deepcopy({
+            "discounts": sorted(self.discounts.values(), key=lambda row: -row["discount_id"]),
+            "bundles": sorted(self.bundles.values(),
+                              key=lambda row: (row["position"], row["bundle_id"])),
+            "services": sorted(self.services.values(),
+                               key=lambda row: (row["position"], row["service_id"]))})
+
+    def create_offer(self, kind: str, fields: dict[str, Any]) -> dict:
+        self._call("create_offer")
+        rows, offer_id = self._offers(kind), next(self._next)
+        row = {OFFERS[kind][0]: offer_id, "version": 1, "updated_at": STAMP,
+               **{key: copy.deepcopy(fields[key]) for key in OFFERS[kind][2] if key in fields}}
+        if kind == "bundles":
+            row["position"] = max((other["position"] for other in rows.values()), default=0) + 1
+        rows[offer_id] = row
+        return dict(row)
+
+    def update_offer(self, kind: str, offer_id: int, fields: dict[str, Any],
+                     expected_version: int) -> dict | None:
+        self._call("update_offer")
+        row = self._offers(kind).get(offer_id)
+        if row is None:
+            return None
+        if row["version"] != expected_version:
+            raise Conflict("version")
+        row.update({key: copy.deepcopy(fields[key]) for key in OFFERS[kind][2] if key in fields})
+        row["version"] += 1
+        return dict(row)
+
+    def delete_offer(self, kind: str, offer_id: int) -> bool:
+        self._call("delete_offer")
+        return self._offers(kind).pop(offer_id, None) is not None
 
     def reorder(self, table: str, identifiers: list[int]) -> None:
         self._call("reorder")

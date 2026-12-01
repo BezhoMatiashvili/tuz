@@ -198,7 +198,7 @@ async function interactions(fixture, width) {
       done('mobile editor language tab', await page.locator('.pair__side[data-lang="en"]').first().isVisible());
     }
 
-    await go('/admin/content/services/new');
+    await go('/admin/offers/services/new');
     // An empty service is refused by the server (422); the form marks the fields, and on a
     // phone the language tab holding an error is named "Error in this language. English".
     page.expectError = true;
@@ -214,7 +214,7 @@ async function interactions(fixture, width) {
     if (width < 768) await page.locator('.lang-tabs').getByRole('radio', { name: /English$/ }).check();
     await page.locator('.pair__side[data-lang="en"] input').first().fill('Browser fixture service');
     await action('POST', '/api/admin/services', () => page.getByRole('button', { name: 'Save', exact: true }).click());
-    await page.waitForURL('**/admin/content/services');
+    await page.waitForURL('**/admin/offers/services');
     await settled(page);
     done('service creation');
     const created = page.locator('.svc').filter({ hasText: 'Browser fixture service' });
@@ -376,7 +376,8 @@ try {
   const common = ['/admin', '/admin/inventory', '/admin/live',
     ...fixture.live.map((key) => `/admin/live/${key}`), '/admin/account', '/admin/more'];
   const admin = ['/admin/content/texts', ...fixture.sections.map((key) => `/admin/content/texts/${key}`),
-    '/admin/content/services', '/admin/content/gallery',
+    '/admin/content/gallery', '/admin/offers/services', '/admin/offers/bundles',
+    '/admin/offers/discounts', '/admin/offers/bundles/new', '/admin/offers/discounts/new',
     ...['status', 'connect', 'chats', 'comments', 'page', 'ads'].map((tab) => `/admin/facebook/${tab}`),
     `/admin/facebook/chats/${fixture.facebook}`, '/admin/users', '/admin/audit'];
   const sizes = QUICK ? [[375, 812], [1920, 1080]]

@@ -183,6 +183,64 @@ def sample_facebook(features: Features, rng: random.Random) -> None:
                        "messaging_started": rng.randint(2, 11)} for day in days]
 
 
+def sample_offers(repository: FakeSiteRepository, stock: list[dict]) -> None:
+    """Two bundles that sell, one hidden for want of stock, and two discounts. All invented."""
+    def pick(name: str, car: str = "", in_stock: bool = True, count: int = 3) -> list[dict]:
+        found = [entry for entry in stock if entry["product_name"].startswith(name)
+                 and (float(entry["stock_store"]) + float(entry["stock_tuz11"]) > 0) == in_stock]
+        # Rows for the named car first; the sample list may hold too few of them.
+        found.sort(key=lambda entry: car not in entry["product_model"])
+        return [{"id": entry["source_product_id"], "name": entry["product_name"]}
+                for entry in found[:count]]
+
+    week = {day: ["10:00", "19:00"] for day in ("mo", "tu", "we", "th", "fr", "sa")}
+    change = repository.create_service({
+        **SERVICE, "icon": "drop", "title_ka": "ზეთის შეცვლა", "title_en": "Oil change",
+        "price_from": 30, "price_is_fixed": True, "duration_minutes": 30, "hours": week})
+    brakes = repository.create_service({
+        **SERVICE, "icon": "disc", "title_ka": "ხუნდებისა და დისკების შეცვლა",
+        "title_en": "Pad and disc fitting", "price_from": 60, "duration_minutes": 90,
+        "hours": {day: week[day] for day in ("mo", "we", "fr")}})
+    common = {"starts_at": None, "ends_at": None, "is_published": True}
+
+    def bundle(title_ka: str, title_en: str, cars: str, price: float, lines: list) -> None:
+        repository.create_offer("bundles", {**common, "title_ka": title_ka,
+                                            "title_en": title_en, "cars": cars, "price": price,
+                                            "lines": lines})
+
+    def oil(name: str, litres: float) -> dict:
+        return {"kind": "oil", "litres": litres, "items": pick(f"ძრავის ზეთი {name}")}
+
+    def part(ka: str, en: str, items: list[dict]) -> dict:
+        return {"kind": "part", "label_ka": ka, "label_en": en, "items": items}
+
+    def service(row: dict) -> dict:
+        return {"kind": "service", "service_id": row["service_id"]}
+
+    bundle("პრიუსის ზეთის სერვისი", "Prius oil service", "TOYOTA PRIUS 2009-2020", 139,
+           [oil("MOBIL-1 0W-20", 4),
+            part("ზეთის ფილტრი", "Oil filter", pick("ზეთის ფილტრი", "PRIUS")),
+            service(change)])
+    bundle("ზეთის გამოცვლა Camry", "Camry oil change", "TOYOTA CAMRY 2012-2017", 135,
+           [oil("SHELL HELIX 5W-40", 5),
+            part("ზეთის ფილტრი", "Oil filter", pick("ზეთის ფილტრი", "CAMRY", count=2)),
+            service(change)])
+    bundle("E90 მუხრუჭები", "E90 brake pack", "BMW E90 2005-2011", 299,
+           [part("წინა ხუნდები", "Front brake pads", pick("სამუხრუჭე ხუნდი", "E90", count=1)),
+            part("წინა დისკები", "Front brake discs",
+                 pick("სამუხრუჭე დისკი", "E90", in_stock=False, count=1)),
+            service(brakes)])
+    ends = NOW + timedelta(days=5)
+    repository.create_offer("discounts", {
+        **common, "ends_at": ends, "title_ka": "ზამთრის ფილტრები", "title_en": "Winter filters",
+        "kind": "percent", "percent": 15.0,
+        "items": pick("ჰაერის ფილტრი", count=4) + pick("სალონის ფილტრი", count=3)})
+    repository.create_offer("discounts", {
+        **common, "title_ka": "სანთლები აქციაზე", "title_en": "Spark plugs",
+        "kind": "price", "percent": None,
+        "items": [{**item, "price": 5.9} for item in pick("სანთელი", count=3)]})
+
+
 def build_app(port: int, case: unittest.TestCase):
     rng = random.Random(1886)
     folder = tempfile.TemporaryDirectory()
@@ -200,6 +258,7 @@ def build_app(port: int, case: unittest.TestCase):
     repository.trade, repository.sellers = sample_trade(
         rng, [entry["source_product_id"] for entry in stock])
     repository.audit({"user_id": 1, "username": "boss"}, "content.updated", "hero", {})
+    sample_offers(repository, stock)
     catalog = Catalog.from_rows(ROWS + stock + [
         row(f"sample-{i}", "სატესტო ნაწილი " + "LongPart" * 12,
             "TOYOTA CAMRY 2012-2017", "SATO", "45.5", "3", "0", code=f"PART-{i}")

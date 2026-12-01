@@ -359,6 +359,12 @@ class Catalog:
 
     # -- staff -------------------------------------------------------------------------
 
+    def find(self, query: str) -> list[Item]:
+        """Every row, in stock or not, matching words or a part number; in stock first."""
+        rows = self._filter(self.items, make=None, model=None, year=None, query=query,
+                            brand=None)
+        return sorted(rows, key=lambda item: (self.RANK[item.state], item.name, item.brand))
+
     def inventory(self, *, query: str = "", brand: str | None = None, make: str | None = None,
                   state: str = "all", page: int = 1, size: int = 50,
                   oil_labels: dict[str, dict] | None = None) -> dict:

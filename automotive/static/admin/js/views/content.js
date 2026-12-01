@@ -1,15 +1,14 @@
-// Content (admin): the host for the Texts, Services and Gallery editors. The sub-tabs are
-// ordinary links, so back and forward move between them.
+// Content (admin): the host for the Texts and Gallery editors. The sub-tabs are ordinary
+// links, so back and forward move between them.
 
 import { api } from '../api.js';
 import { h, icon, mount } from '../dom.js';
 import { t } from '../strings.js';
 import { pageHead, revealCurrentTab } from '../ui.js';
 import * as gallery from './gallery.js';
-import * as services from './services.js';
 import * as texts from './texts.js';
 
-const TABS = { texts, services, gallery };
+const TABS = { texts, gallery };
 
 export function mountView(root, ctx, params) {
   let tab = null;

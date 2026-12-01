@@ -16,6 +16,7 @@ import * as facebook from './views/facebook.js';
 import * as inventory from './views/inventory.js';
 import * as live from './views/live.js';
 import * as more from './views/more.js';
+import * as offers from './views/offers.js';
 import * as overview from './views/overview.js';
 import * as prompts from './views/prompts.js';
 import * as users from './views/users.js';
@@ -27,6 +28,10 @@ const ROUTES = [
     // Both roles: the alarms are for whoever is at the counter. /admin/live/<m-psid|w-visitor>.
     pattern: /^\/admin\/live(?:\/([mw]-[A-Za-z0-9]{1,40}))?$/, view: live, nav: 'live',
     title: 'live.title', params: (match) => ({ rest: match[1] || '' }),
+  },
+  {
+    pattern: /^\/admin\/offers(?:\/([a-z]+)(?:\/([A-Za-z0-9_-]+))?)?$/, view: offers, nav: 'offers',
+    title: 'offers.title', admin: true, params: (match) => ({ tab: match[1] || '', rest: match[2] || '' }),
   },
   {
     pattern: /^\/admin\/content(?:\/([a-z]+)(?:\/([A-Za-z0-9_-]+))?)?$/, view: content, nav: 'content',
@@ -47,9 +52,10 @@ const ROUTES = [
   { pattern: /^\/admin\/more$/, view: more, nav: 'more', title: 'nav.more' },
 ];
 // Where each sidebar entry lives on the phone tab bar.
-const TAB_OF = { overview: 'overview', live: 'live', inventory: 'inventory', content: 'content',
-  users: 'more', audit: 'more', account: 'more', more: 'more', facebook: 'more', prompts: 'more' };
-const ICON_OF = { overview: 'overview', live: 'bell', inventory: 'inventory', content: 'content',
+const TAB_OF = { overview: 'overview', live: 'live', inventory: 'inventory', offers: 'offers',
+  content: 'more', users: 'more', audit: 'more', account: 'more', more: 'more', facebook: 'more', prompts: 'more' };
+const ICON_OF = { overview: 'overview', live: 'bell', inventory: 'inventory', offers: 'tag',
+  content: 'content',
   users: 'users', audit: 'audit', account: 'account', more: 'more', facebook: 'spark',
   prompts: 'chat' };
 
@@ -116,9 +122,9 @@ function drawShell() {
   const user = getUser();
   const admin = isAdmin();
   const active = current && current.route ? current.route.nav : '';
-  const side = ['overview', 'live', 'inventory', admin && 'content', admin && 'facebook',
+  const side = ['overview', 'live', 'inventory', admin && 'offers', admin && 'content', admin && 'facebook',
     admin && 'prompts', admin && 'users', admin && 'audit', 'account'].filter(Boolean);
-  const tabs = ['overview', 'live', 'inventory', admin && 'content', 'more'].filter(Boolean);
+  const tabs = ['overview', 'live', 'inventory', admin && 'offers', 'more'].filter(Boolean);
   const signOutButton = h('button', { type: 'button', class: 'sidebar__item sidebar__item--button' },
     icon('signout', 20), h('span', { text: t('nav.sign_out') }));
   signOutButton.addEventListener('click', () => signOut(signOutButton));
@@ -216,6 +222,11 @@ function setTitle(route) {
 
 function render(moveFocus) {
   hideTip();
+  // The services editor moved from Content to Offers: an old address still opens it.
+  const services = /^\/admin\/content\/services(\/[A-Za-z0-9_-]+)?\/?$/.exec(window.location.pathname);
+  if (services) {
+    window.history.replaceState({ position }, '', `/admin/offers/services${services[1] || ''}`);
+  }
   const found = match(window.location.pathname);
   // A bare /admin/content means the texts tab; say so in the address.
   if (found && found.route.view === content && !found.params.tab) {

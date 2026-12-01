@@ -1,5 +1,5 @@
-// Services (admin): the list shown on the public site, with a published switch, reorder
-// buttons, an edit form and a confirmed delete.
+// Services (admin): the list shown on the public site, with a published and a pause switch,
+// reorder buttons, an edit form (price, time it takes, days and hours) and a confirmed delete.
 
 import { ApiError, api } from '../api.js';
 import { h, icon, mount, uid } from '../dom.js';
@@ -8,11 +8,13 @@ import { money, toNumber } from '../format.js';
 import { t } from '../strings.js';
 import {
   adminOnly, announce, busy, button, card, confirmDialog, emptyState, errorState, field,
-  iconButton, isForbidden, loadingBlock, notice, select, skeleton, switchControl, toast,
-  toastError,
+  iconButton, isForbidden, loadingBlock, notice, segmented, select, skeleton, switchControl,
+  textInput, toast, toastError,
 } from '../ui.js';
 
-const LIST_URL = '/admin/content/services';
+const LIST_URL = '/admin/offers/services';
+const DAYS = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
+const USUAL = ['10:00', '19:00'];
 const FALLBACK_LIMITS = { title_ka: 60, title_en: 60, summary_ka: 200, summary_en: 200 };
 const FALLBACK_ICONS = ['wrench'];
 
@@ -36,7 +38,31 @@ function fieldsOf(row) {
   };
 }
 
+/** The chosen days in week order, as the server stores them. */
+function weekOf(hours) {
+  return Object.fromEntries(DAYS.filter((day) => hours[day]).map((day) => [day, [...hours[day]]]));
+}
+
+/** The services with how many bundles hold each. */
+async function fetchServices() {
+  return (await api.offers()).services || [];
+}
+
+/** Seven small boxes, the days the work is done marked. */
+function weekStrip(hours) {
+  const open = DAYS.filter((day) => hours?.[day]);
+  if (!open.length) {
+    return null;
+  }
+  return h('span', { class: 'week', role: 'img',
+    'aria-label': open.map((day) => `${t(`day.${day}`)} ${hours[day].join('-')}`).join(', ') },
+  DAYS.map((day) => h('span', { class: ['week__day', hours[day] && 'week__day--open'],
+    'aria-hidden': 'true', title: hours[day] ? hours[day].join('-') : null,
+    text: [...t(`day.${day}`)].slice(0, 2).join('') })));
+}
+
 export function mountView(root, ctx, params) {
+  const changed = () => params.changed?.();
   const state = {
     status: 'loading', error: null, services: [], icons: FALLBACK_ICONS, limits: FALLBACK_LIMITS,
     rest: params.rest || '', form: null, lang: 'ka', focusId: null,
@@ -64,9 +90,13 @@ export function mountView(root, ctx, params) {
       icon: row.icon, title_ka: row.title_ka || '', title_en: row.title_en || '',
       summary_ka: row.summary_ka || '', summary_en: row.summary_en || '',
       price: priceInput(row.price_from), is_published: row.is_published === true,
+      price_is_fixed: row.price_is_fixed === true, is_paused: row.is_paused === true,
+      duration: row.duration_minutes ? String(row.duration_minutes) : '',
+      hours: weekOf(row.hours || {}),
     } : {
       icon: state.icons[0] || 'wrench', title_ka: '', title_en: '', summary_ka: '', summary_en: '',
-      price: '', is_published: true,
+      price: '', is_published: true, price_is_fixed: false, is_paused: false, duration: '',
+      hours: {},
     };
     state.form = {
       id: row ? row.service_id : null, version: row ? row.version : 0, values,
@@ -96,14 +126,17 @@ export function mountView(root, ctx, params) {
     }
   }
 
-  async function publish(row, checked) {
+  /** One switch of a row: `change` is the field it flips. */
+  async function flip(row, change, message, part) {
     try {
       const saved = await api.updateService(row.service_id,
-        { ...fieldsOf(row), is_published: checked, version: row.version });
-      state.services = state.services.map((item) => (item.service_id === row.service_id ? saved : item));
-      toast(t(checked ? 'services.shown' : 'services.hidden_toast'));
+        { ...fieldsOf(row), ...change, version: row.version });
+      state.services = state.services.map((item) => (item.service_id === row.service_id
+        ? { ...item, ...saved } : item));
+      toast(t(message));
+      changed();
       if (alive && !state.form) {
-        drawList({ id: row.service_id, part: 'switch' });
+        drawList({ id: row.service_id, part });
       }
     } catch (error) {
       toastError(error);
@@ -136,6 +169,7 @@ export function mountView(root, ctx, params) {
     const index = state.services.findIndex((item) => item.service_id === row.service_id);
     state.services = state.services.filter((item) => item.service_id !== row.service_id);
     toast(t('services.deleted'));
+    changed();
     const neighbour = state.services[Math.min(index, state.services.length - 1)];
     drawList(neighbour ? { id: neighbour.service_id, part: 'edit' } : { add: true });
   }
@@ -155,7 +189,14 @@ export function mountView(root, ctx, params) {
       const toggle = switchControl({
         checked: row.is_published === true, label: t('services.publish'),
         hiddenLabel: t('services.publish_for', { name }),
-        onChange: (checked) => publish(row, checked),
+        onChange: (checked) => flip(row, { is_published: checked },
+          checked ? 'services.shown' : 'services.hidden_toast', 'switch'),
+      });
+      const pause = switchControl({
+        checked: row.is_paused === true, label: t('services.paused_chip'),
+        hiddenLabel: `${t('services.paused')}: ${name}`,
+        onChange: (checked) => flip(row, { is_paused: checked },
+          checked ? 'offers.paused_toast' : 'offers.resumed_toast', 'pause'),
       });
       const edit = h('a', {
         class: 'btn btn--secondary btn--small', href: `${LIST_URL}/${row.service_id}`, dataset: { link: '' },
@@ -163,7 +204,7 @@ export function mountView(root, ctx, params) {
       }, icon('edit', 18), h('span', { class: 'btn__label', text: t('common.edit') }));
       const del = iconButton('trash', `${t('common.delete')}: ${name}`, { onClick: () => remove(row, del) });
       const priceNumber = toNumber(row.price_from);
-      refs.set(row.service_id, { up, down, edit, switch: toggle.input });
+      refs.set(row.service_id, { up, down, edit, switch: toggle.input, pause: pause.input });
       return h('li', { class: ['svc', !row.is_published && 'svc--hidden'] },
         h('div', { class: 'svc__order' },
           h('span', { class: 'svc__position', 'aria-hidden': 'true', text: String(index + 1) }), up, down),
@@ -173,9 +214,15 @@ export function mountView(root, ctx, params) {
           h('p', { class: 'svc__meta' },
             h('span', { class: 'chip' }, h('span', { class: 'visually-hidden', text: `${t('services.icon')}: ` }),
               iconName(row.icon)),
-            h('span', { class: priceNumber === null ? 'muted' : null, text: priceNumber === null
-              ? t('services.no_price') : t('services.from', { price: money(priceNumber, 2) }) }))),
-        h('div', { class: 'svc__side' }, toggle.node, h('div', { class: 'svc__actions' }, edit, del)));
+            h('span', { class: priceNumber === null ? 'muted' : 'svc__price display', text: priceNumber === null
+              ? t('services.no_price') : row.price_is_fixed ? money(priceNumber, 2)
+                : t('services.from', { price: money(priceNumber, 2) }) }),
+            row.duration_minutes && h('span', { class: 'muted',
+              text: t('services.duration_chip', { count: row.duration_minutes }) }),
+            weekStrip(row.hours),
+            row.used_in ? h('span', { class: 'chip', text: t('services.used_in', { count: row.used_in }) }) : null)),
+        h('div', { class: 'svc__side' }, h('div', { class: 'svc__switches' }, toggle.node, pause.node),
+          h('div', { class: 'svc__actions' }, edit, del)));
     });
     mount(root,
       h('div', { class: 'toolbar' }, add),
@@ -207,7 +254,9 @@ export function mountView(root, ctx, params) {
   function showErrors() {
     const { errors } = state.form;
     for (const [name, control] of controls) {
-      control.setError(errors[name] ? fieldMessage(errors[name], control.kind) : '');
+      // The week reports per day (hours.mo): shown once for the whole editor.
+      const code = errors[name] || Object.entries(errors).find(([key]) => key.startsWith(`${name}.`))?.[1];
+      control.setError(code ? fieldMessage(code, control.kind) : '');
     }
     if (tabs) {
       tabs.mark(['ka', 'en'].filter((lang) => Object.keys(errors).some((name) => name.endsWith(`_${lang}`))));
@@ -245,10 +294,14 @@ export function mountView(root, ctx, params) {
         return;
       }
     }
+    const minutes = values.duration.trim();
     const payload = {
       icon: values.icon, title_ka: values.title_ka, title_en: values.title_en,
       summary_ka: values.summary_ka, summary_en: values.summary_en,
       price_from: priceValue, is_published: values.is_published,
+      price_is_fixed: values.price_is_fixed, is_paused: values.is_paused,
+      duration_minutes: /^\d{1,4}$/.test(minutes) ? Number(minutes) : minutes,
+      hours: weekOf(values.hours),
     };
     form.saving = true;
     const restore = busy(submit, t('common.saving'));
@@ -262,8 +315,10 @@ export function mountView(root, ctx, params) {
       if (form.id === null) {
         state.services = [...state.services, saved];
       } else {
-        state.services = state.services.map((row) => (row.service_id === saved.service_id ? saved : row));
+        state.services = state.services.map((row) => (row.service_id === saved.service_id
+          ? { ...row, ...saved } : row));
       }
+      changed();
       toast(t(form.id === null ? 'services.created' : 'services.saved'));
       state.focusId = saved.service_id;
       state.form = null;
@@ -291,14 +346,69 @@ export function mountView(root, ctx, params) {
     }
   }
 
+  /** Which days the work is done, and from when to when on each. */
+  function weekEditor(values, clearError) {
+    const list = h('ul', { class: 'hours' });
+    const draw = () => {
+      mount(list, DAYS.map((day) => {
+        const span = values.hours[day];
+        const id = uid('day');
+        const box = h('input', { type: 'checkbox', id, class: 'picker__box', checked: Boolean(span) });
+        box.addEventListener('change', () => {
+          if (box.checked) {
+            values.hours[day] = [...USUAL];
+          } else {
+            delete values.hours[day];
+          }
+          clearError('hours');
+          draw();
+          list.querySelectorAll('input[type="checkbox"]')[DAYS.indexOf(day)].focus();
+        });
+        const time = (position, label) => {
+          const input = textInput({ type: 'time', value: span ? span[position] : '', disabled: !span,
+            'aria-label': t(label, { day: t(`day.${day}`) }) });
+          input.addEventListener('input', () => {
+            values.hours[day][position] = input.value;
+            clearError('hours');
+          });
+          return input;
+        };
+        return h('li', { class: 'hours__row', dataset: { day } },
+          h('label', { class: 'hours__day', for: id }, box, h('span', { text: t(`day.${day}`) })),
+          time(0, 'services.opens'), time(1, 'services.closes'));
+      }));
+    };
+    const preset = (label, days) => button(t(label), { small: true, onClick: () => {
+      const span = Object.values(values.hours)[0] || USUAL;
+      values.hours = Object.fromEntries(days.map((day) => [day, [...span]]));
+      clearError('hours');
+      draw();
+    } });
+    const error = h('p', { class: 'field__error', hidden: true }, h('span', {}));
+    draw();
+    controls.set('hours', {
+      lang: null, kind: 'text', input: list,
+      setError(message) {
+        error.hidden = !message;
+        error.firstChild.textContent = message || '';
+      },
+    });
+    return h('fieldset', { class: 'list' },
+      h('legend', { class: 'list__legend', text: t('services.hours') }),
+      h('p', { class: 'field__hint', text: t('services.hours_hint') }),
+      h('div', { class: 'offer-adders' }, preset('services.all_days', DAYS),
+        preset('services.mon_sat', DAYS.slice(0, 6)), preset('services.clear_days', [])),
+      list, error);
+  }
+
   async function reloadLatest(trigger) {
     const restore = busy(trigger, t('common.loading'));
     try {
-      const response = await api.services();
+      const services = await fetchServices();
       if (!alive) {
         return;
       }
-      state.services = response.services || [];
+      state.services = services;
       openForm();
       drawForm();
     } catch (error) {
@@ -323,8 +433,9 @@ export function mountView(root, ctx, params) {
       state.lang = lang;
     });
     const clearError = (name) => {
-      if (form.errors[name]) {
-        delete form.errors[name];
+      const found = Object.keys(form.errors).filter((key) => key === name || key.startsWith(`${name}.`));
+      if (found.length) {
+        found.forEach((key) => delete form.errors[key]);
         showErrors();
       }
     };
@@ -364,6 +475,28 @@ export function mountView(root, ctx, params) {
         values.is_published = checked;
       },
     });
+    const paused = switchControl({
+      checked: values.is_paused, label: t('services.paused'),
+      onChange: (checked) => {
+        values.is_paused = checked;
+      },
+    });
+    const priceType = segmented({
+      label: t('services.price_type'), value: values.price_is_fixed ? 'fixed' : 'from',
+      options: [{ value: 'from', label: t('services.price_start') },
+        { value: 'fixed', label: t('services.price_fixed') }],
+      onChange: (value) => {
+        values.price_is_fixed = value === 'fixed';
+      },
+    });
+    const duration = textInput({ inputmode: 'numeric', value: values.duration, placeholder: '30' });
+    duration.addEventListener('input', () => {
+      values.duration = duration.value;
+      clearError('duration_minutes');
+    });
+    const durationField = field({ label: t('services.duration'), badge: t('common.optional'),
+      control: duration });
+    controls.set('duration_minutes', { ...durationField, lang: null, kind: 'text' });
     const submit = button(t('common.save'), { variant: 'primary', type: 'submit' });
     const reload = button(t('texts.reload'), { small: true });
     reload.addEventListener('click', () => reloadLatest(reload));
@@ -377,7 +510,11 @@ export function mountView(root, ctx, params) {
         sided('title', t('services.title'), 60, false),
         sided('summary', t('services.summary'), 200, true),
         priceControl.node,
-        h('div', { class: 'field field--switch' }, published.node)),
+        h('div', { class: 'svc-form__half' }, priceType.node),
+        durationField.node,
+        weekEditor(values, clearError),
+        h('div', { class: 'field field--switch' }, published.node),
+        h('div', { class: 'field field--switch' }, paused.node)),
       h('div', { class: 'form-actions' },
         h('a', { class: 'btn btn--ghost', href: LIST_URL, dataset: { link: '' } },
           h('span', { class: 'btn__label', text: t('common.cancel') })),
@@ -419,13 +556,13 @@ export function mountView(root, ctx, params) {
     draw();
     try {
       const [list, content] = await Promise.all([
-        api.services(),
+        fetchServices(),
         params.shared.content().catch(() => null), // Icon names and limits; defaults work without it.
       ]);
       if (!alive) {
         return;
       }
-      state.services = list.services || [];
+      state.services = list;
       if (content && content.schema) {
         state.icons = Array.isArray(content.schema.icons) && content.schema.icons.length
           ? content.schema.icons : FALLBACK_ICONS;
