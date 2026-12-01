@@ -59,6 +59,7 @@ from zoneinfo import ZoneInfo
 from psycopg import sql
 
 from automotive import media_text
+from automotive.dialogue import detect_language, small_talk
 from automotive.live_alerts import TurnAlerts
 from automotive.live_store import LiveStore
 from automotive.messenger_events import (
@@ -451,6 +452,13 @@ def _joined(rows: Sequence[Mapping[str, Any]]) -> str:
         kept.append(text)
         size += extra
     return "\n".join(reversed(kept))
+
+
+def _only_hello(rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the burst is a typed hello and nothing else: the greeting alone answers it."""
+    typed = all(_body(row) and not row.get("quick_reply") and not row.get("attachments")
+                for row in rows)
+    return typed and small_talk(_joined(rows)) == "greeting"
 
 
 def _text_messages(text: str, opening: str = "") -> list[dict]:
@@ -1241,6 +1249,8 @@ class MessengerWorker:
                     saving = self._answer_media(burst, reply_id, reply, state, channel)
                 elif burst.kind == "more":
                     saving = self._answer_more(burst, reply_id, reply, state, channel)
+                elif burst.welcome and _only_hello(burst.rows):
+                    saving = self._answer_hello(burst, reply_id, reply, state)
                 else:
                     saving = self._answer_turn(burst, reply_id, reply, state, channel, settings)
         except Exception as error:  # the status says what was delivered before it ('failed')
@@ -1319,6 +1329,16 @@ class MessengerWorker:
         if self._deliver(burst, messages, reply_id, reply, done="sent", language=language):
             return state, {}
         return None
+
+    def _answer_hello(self, burst: _Burst, reply_id: int, reply: _Reply,
+                      state: dict) -> tuple[dict, dict] | None:
+        """A hello that opens a conversation: the greeting is the whole answer, so no turn is
+        spent. It is kept as the exchange, so that the model does not greet again."""
+        words = _joined(burst.rows)
+        text = WELCOME_TEXTS[detect_language(words, _language(state))]
+        if not self._send(burst, [{"text": text}], reply_id, reply, done="sent"):
+            return None
+        return self._shop_reply(state, text, words), {}
 
     def _answer_more(self, burst: _Burst, reply_id: int, reply: _Reply, state: dict,
                      channel: dict) -> tuple[dict, dict] | None:

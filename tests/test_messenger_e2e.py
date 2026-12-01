@@ -765,7 +765,7 @@ class MessengerEndToEndTests(unittest.TestCase):
 
     def test_bot_off_from_the_admins_own_chat_turns_the_bot_off(self):
         self.bot_on()
-        self.say("გამარჯობა", psid=ADMIN_PSID, mid="m_admin_1")
+        self.say("ხუნდები გაქვთ?", psid=ADMIN_PSID, mid="m_admin_1")
         self.assertEqual(self.wait_reply("messenger", "m_admin_1")["status"], "sent")
         self.site.set_admin(ADMIN_PSID, True, ACTOR)  # the dashboard marks the owner's chat
         self.say("#bot off", psid=ADMIN_PSID, mid="m_admin_2")

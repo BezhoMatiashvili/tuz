@@ -464,7 +464,7 @@ class AdminSwitchCycleTests(FacebookCase):
         # 6. The owner's phone. They write to the page from their own profile (answered: the
         #    bot is on), then mark that chat as theirs: Chats, Admin account.
         mark = self.mark()
-        hello = await self.say("გამარჯობა", psid=ADMIN_PSID)
+        hello = await self.say("გამარჯობა, ხუნდები გაქვთ?", psid=ADMIN_PSID)
         self.assertEqual((await self.reply("messenger", hello))["status"], "sent")
         self.assertEqual(self.sent_since(mark), self.answered(ADMIN_PSID, greeted=True))
         response = await self.fb("GET", f"/threads/{ADMIN_PSID}")

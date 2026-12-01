@@ -69,6 +69,7 @@ TRANSLIT = frozenset({
     'xundebi', 'xundi', 'zeti', 'zetis', 'filtri', 'filtrebi', 'diskebi', 'diski', 'saloni',
     'salonis', 'haeris', 'maqvs', 'gaqvt', 'gaqvs', 'minda', 'mchirdeba', 'manqana',
     'manqanis', 'tsina', 'wina', 'ukana', 'nakhvamdis', 'naxvamdis', 'gaixare', 'rogor',
+    'salami', 'gaumarjos',
 })
 AMBIGUOUS = frozenset({'ok', 'okay', 'k', 'vin', 'id', 'tuz', 'oe', 'oem'})
 

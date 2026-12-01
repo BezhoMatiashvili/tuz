@@ -450,7 +450,10 @@ on their own.
   language of the reply that follows: Georgian, English or Russian. A conversation is new
   when the page has never written in the chat, after more than 24 hours of silence, or after
   Clear bot memory. A chat the staff or Meta's Auto reply wrote in within that time is not
-  greeted.
+  greeted. When the messages that open a conversation are only a typed hello
+  (`dialogue.small_talk`: Georgian, English or Georgian in Latin letters), the greeting is the
+  whole answer: no model turn, no buttons. Other hellos, a Russian one included, are also
+  answered by the model after the greeting.
 - **The answer.** It is split at sentence or line breaks into messages of at most 2,000
   characters. It follows the customer's language.
 - **Parts.** Up to 5 parts appear as lines with their names, brands, SAP codes, prices and

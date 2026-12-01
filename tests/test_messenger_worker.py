@@ -792,8 +792,8 @@ class WelcomeTests(WorkerCase):
         self.assertEqual(self.sent_by_turn(), [ANSWER])
 
     def test_the_greeting_speaks_the_language_of_the_reply(self):
-        # The model's choice, not the letters: "gamarjoba" is Georgian, and a Russian reply
-        # reports "en" outside its memory.
+        # The model's choice, not the letters: Latin ones may be Georgian, and a Russian
+        # reply reports "en" outside its memory.
         def replying(spoken: str, reported: str):
             def build(call):
                 result = ok(language=reported)(call)
@@ -801,13 +801,35 @@ class WelcomeTests(WorkerCase):
                 return result
             return build
 
-        for said, spoken, reported in (("gamarjoba", "ka", "ka"),
+        for said, spoken, reported in (("gaqvt xundebi?", "ka", "ka"),
                                        ("Do you have brake pads?", "en", "en"),
                                        ("Есть колодки?", "ru", "en")):
             with self.subTest(spoken):
                 self.engine.results = [replying(spoken, reported)]
                 self.assertEqual(self.sent_by_turn(said), [WELCOME_TEXTS[spoken], ANSWER])
                 self.clock.advance(25 * 3600)
+
+    def test_a_bare_hello_is_answered_by_the_greeting_alone(self):
+        for said, spoken in (("გამარჯობა", "ka"), ("Hello", "en"), ("gamarjoba", "ka"),
+                             ("salami", "ka")):
+            with self.subTest(said):
+                self.assertEqual(self.sent_by_turn(said), [WELCOME_TEXTS[spoken]])
+                self.clock.advance(25 * 3600)
+        self.assertEqual((self.engine.calls, self.store.turns_today()), ([], 0))
+        self.assertEqual({row["status"] for row in self.store.reply_rows}, {"sent"})
+
+    def test_after_a_bare_hello_the_model_knows_it_was_greeted(self):
+        self.sent_by_turn("გამარჯობა")
+        self.clock.advance(60)
+        self.assertEqual(self.sent_by_turn("გამარჯობა"), [ANSWER])  # no new conversation
+        self.assertEqual(self.engine.calls[0]["state"]["memory"]["transcript"][-1],
+                         {"user": "გამარჯობა", "assistant": WELCOME_TEXT})
+
+    def test_a_hello_with_a_question_still_gets_its_answer(self):
+        self.say("გამარჯობა")
+        self.assertEqual(self.sent_by_turn("ხუნდები გაქვთ?"), [WELCOME_TEXT, ANSWER])
+        self.clock.advance(25 * 3600)
+        self.assertEqual(self.sent_by_turn("გამარჯობა, ხუნდები გაქვთ?"), [WELCOME_TEXT, ANSWER])
 
     def test_a_day_of_silence_starts_a_new_conversation(self):
         self.sent_by_turn()
@@ -2452,6 +2474,18 @@ class WorkerDatabaseTests(unittest.TestCase):
         self.assertEqual(state["memory"]["transcript"],
                          [{"user": "ხუნდები გაქვთ?", "assistant": "დიახ, გვაქვს."}])
         self.assertEqual(self.burst(), {PSID: "nothing"})
+
+    def test_a_bare_hello_with_the_worker_login(self):
+        mid = self.say("გამარჯობა")
+        self.worker.poll_inbox()
+        self.assertEqual(self.burst(), {PSID: "sent"})
+        self.assertEqual([call[2]["text"] for call in self.graph.sends()], [WELCOME_TEXT])
+        self.assertEqual(tuple(self.sql(
+            "SELECT status, engine_status, trigger_key FROM garage.messenger_replies")[0]),
+            ("sent", "", mid))
+        self.assertEqual(self.site.counts_today()["turns"], 0)
+        state = self.sql("SELECT engine_state FROM garage.messenger_threads")[0][0]
+        self.assertEqual(state["history"][-1]["answer"], WELCOME_TEXT)
 
     def test_a_row_twice_and_a_restart_answer_once(self):
         mid = self.say("ხუნდები")
