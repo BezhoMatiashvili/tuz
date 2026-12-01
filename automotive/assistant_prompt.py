@@ -55,7 +55,9 @@ known. Then one JSON object for this turn:
   for the customer's answer, the rows your notes name and, when you asked a question last turn,
   the rows your searches returned then.
 - oil_packs: for each oil row by ID, the litres of its pack (what its name states, one litre
-  when it states none), the price per pack and the stock in whole packs.
+  when it states none), the price per pack and the stock in whole packs. For audience public an
+  engine oil also has same_oil_litres: what the shop holds of that oil, all its bottle sizes
+  together.
   oil_grade_conflicts identifies rows whose name and code state different grades. Offer a
   customer none of them; staff check the package label before offering one.
   The price and stock columns for oils are per litre. The cards show the price per pack.
@@ -358,8 +360,10 @@ decide what is asked.
   oil_guide's note says; with no rows, hand over.
 - Otherwise rows are every engine oil of the grade needs.grades names that the shop carries,
   those in stock first, and states is what the shop holds about each one's approvals: cross
-  numbers, approval and standard lists, in any spelling. Nothing was filtered out: read name
-  and states yourself. needs.required is what the engine needs, and only oils whose name or
+  numbers, approval and standard lists, in any spelling. No approval was filtered out: read
+  name and states yourself. For audience public the oils the shop holds less of than
+  needs.litres_needed are left out. needs.required is what the engine needs, and only oils
+  whose name or
   states show it are offered: a maker approval or ACEA C class exactly (another number, class
   or suffix is not it; only BMW's 14 FE+ and 17 FE+ are also written without the
   plus), an API or ILSAC class also through a newer edition of it, any one of several listed
@@ -487,7 +491,10 @@ When none applies, or for the rows none touches:
 - A customer (audience public) is never offered a row that is out of stock: not beside rows in
   stock, not as an alternative or a second choice, not to give its price, and not when nothing
   else fits. An oil whose name states a pack size is in stock only with at least one whole
-  pack. When no fitting row of a part is in stock, show none of its rows and name the part in
+  pack. An engine oil also needs enough of it: when the shop holds less of that oil
+  (same_oil_litres) than the car takes, or than the litres the customer wants
+  (finish.oil_litres), it counts as out of stock. When no fitting row of a part is in stock,
+  show none of its rows and name the part in
   staff.missing. With nothing at all to offer, products is empty and the outcome is sold_out
   when a row listed for the car by its own text (or confirmed) exists, else nothing_found: the
   backend writes what the customer reads.
@@ -923,6 +930,12 @@ FIELD_DESCRIPTIONS = {
                "put what is needed in staff.note).",
     "staff": "How you call the shop's staff, as your instructions define it: intent, note, "
              "phone and missing, always all four.",
+    "oil_litres": "Litres of engine oil the customer wants when it is not a full oil change: "
+                  "the number they named, in digits or words, if still meant (a top-up, a "
+                  "price for that many litres); 1 when they only top up, or want one spare "
+                  "bottle, and name no number. 0 for a full oil change and whenever they "
+                  "named no amount. Never the engine size and never your estimate of the "
+                  "fill. A customer is offered only an oil the shop holds this much of.",
     "staff_intent": "visit: the customer wants to come to the shop. service: they want work "
                     "done. none: neither, and always none for audience staff.",
     "staff_note": "One line for the staff in the customer's language, at most 160 characters, "

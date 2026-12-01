@@ -45,12 +45,15 @@ from automotive.assistant_oil_quote import (
     is_engine_oil,
     is_oil,
     is_oil_filter,
+    litres_held,
     oil_grade_conflict,
+    oil_key,
     oil_pack,
     oil_title,
     pack_counts,
     pack_price,
     requested_litres,
+    wanted_litres,
 )
 from automotive.assistant_tools import (
     CONFIDENCES,
@@ -87,6 +90,8 @@ NO_STAFF = {"intent": "none", "note": "", "phone": "", "missing": []}
 STAFF_NOTE_LIMIT = 160
 STAFF_WORD_LIMIT = 80
 STAFF_MISSING_LIMIT = 6
+# Named to the staff and the customer when there is too little of every engine oil chosen.
+ENGINE_OIL = {"ka": "ძრავის ზეთი", "en": "engine oil", "ru": "моторное масло"}
 LABEL_LIMIT = 40
 NOTES_LIMIT = 800
 MAX_CORRECTIONS = 2
@@ -329,11 +334,6 @@ def _question(value: Any) -> dict | None:
 
 def _sentences(text: str) -> list[str]:
     return [part for part in re.split(r"(?<=[.!?…])\s+", text) if part]
-
-
-def _maker(brand: Any) -> str:
-    """The first word of a brand cell: "Mobil", "MOBIL 1" and "mobil-1" are one maker."""
-    return next(iter(re.findall(r"[^\W\d_]+", str(brand or "").casefold())), "")
 
 
 def _checked(answer: str, missing: list[str], words: str) -> str:
@@ -1132,8 +1132,10 @@ class AssistantTurn:
         grade = followup.oil_grade(self.oil_message)
         context = {} if reset or engine_changed else {
             key: saved[key] for key in ("oil_grade", "oil_litres", "oil_product",
-                                       "engine_asked", "oil_engine")
+                                       "engine_asked", "oil_engine", "oil_fill")
             if key in saved}
+        if followup.conflicts(previous, stated):
+            context.pop("oil_fill", None)  # another model or year: not that engine's fill
         if replacement:
             context.pop("oil_engine", None)  # the engine that was looked up is gone
         # The answer to the model's own question about a detail a reviewed oil depends on.
@@ -1232,6 +1234,7 @@ class AssistantTurn:
         focus.pop("vehicle", None)  # the car is what the model reads in the conversation
         self.toolbox.engine_asked_car = focus.pop("engine_asked", "")
         self.toolbox.oil_engine = focus.pop("oil_engine", None)
+        self.toolbox.oil_fill = focus.pop("oil_fill", None)
         product_id = focus.pop("oil_product", None)
         if (product_id and followup.refers_to_oil(self.own)
                 and self.toolbox.index.row(product_id) is not None):
@@ -1544,6 +1547,15 @@ class AssistantTurn:
                     "Take every such row out and write the reply for the rows that remain. A "
                     "part with no row in stock goes into staff.missing; with nothing left to "
                     "offer the outcome is sold_out, with no products.")
+            need, _ = self._litres_needed(raw)
+            short = [item["handle"] for item in products if item["handle"] not in gone
+                     and self._short(item, need, car_label)]
+            if short:
+                bad(f"{', '.join(short)}: the shop holds less than {need:g} litres of that "
+                    "oil, all its bottle sizes together.",
+                    "Take every such row out and write the reply for the rows that remain. With "
+                    "no engine oil left, name it in staff.missing; with nothing at all to offer "
+                    "the outcome is sold_out, with no products.")
         if held and not question:
             open_facts = "; ".join(dict.fromkeys(item["held"] for item in held))
             bad(f"Rows are marked depends ({open_facts}), but the reply asks nothing.",
@@ -1578,7 +1590,7 @@ class AssistantTurn:
             "suggestions": suggestions[:MAX_SUGGESTIONS],
             "notes": _text(raw.get("notes"), NOTES_LIMIT), "outcome": raw["outcome"],
             "staff": staff, "oil_quote": raw.get("oil_quote"), "price_of": raw.get("price_of"),
-            "engine_choices": engine_choices}
+            "oil_litres": raw.get("oil_litres"), "engine_choices": engine_choices}
 
     def _staff(self, value: Any, bad: Any) -> dict:
         """``finish.staff``: what the shop's staff are told about this turn (dashboard > Live
@@ -1800,6 +1812,7 @@ class AssistantTurn:
             "outcome": outcome,
             # The prices the customer asked for are the backend's own: nothing failed in them.
             "oil_quote": raw.get("oil_quote"), "price_of": raw.get("price_of"),
+            "oil_litres": raw.get("oil_litres"),
             # An answer that failed a cosmetic check still tells the staff what they must know.
             "staff": self._staff(raw.get("staff"), lambda *_: None)}
 
@@ -1822,6 +1835,50 @@ class AssistantTurn:
         if is_oil(row.name) and not oil_pack(row.name):
             counts = pack_counts(counts, 1)  # a drum's dregs, less than one unit, are none
         return stock.classify(counts, self.rules.min_store, self.rules.min_tuz11) in SELLABLE
+
+    def _litres_needed(self, said: dict) -> tuple[float | None, str]:
+        """The litres of engine oil an offer must be able to supply, and where they come from:
+        what the customer wants (as the model reads it, or an amount whose price they asked in
+        their own words), else the car's fill. None leaves the one pack rule."""
+        toolbox = self.toolbox
+        if toolbox is None:
+            return None, ""
+        engine = toolbox.oil_engine_litres or (toolbox.oil_engine or {}).get("displacement_l") \
+            or (self.followup.get("vehicle") or {}).get("displacement_l")
+        if wanted := wanted_litres(said.get("oil_litres"), engine):
+            return wanted, "finish"
+        if toolbox.oil_asked:
+            return toolbox.oil_asked, "oil_guide"
+        quote = said.get("oil_quote")
+        if isinstance(quote, dict) and quote.get("oil_ids") \
+                and (priced := wanted_litres(quote.get("litres"), engine)) \
+                and priced in requested_litres("\n".join(
+                    media_text.own_words(str(text or ""), documents=False)
+                    for text in (self.message, *self.unanswered))):
+            return priced, "price"
+        if toolbox.oil_fills:
+            return max(toolbox.oil_fills), "fill"  # two cars at once: the larger engine's
+        if toolbox.oil_fill:
+            return toolbox.oil_fill.get("litres"), "memory"
+        return None, ""
+
+    def _short(self, item: dict, need: float | None, car_label: str) -> bool:
+        """Whether the shop and its warehouse hold less than ``need`` litres of this engine
+        oil, all its bottle sizes together, by the figures last read."""
+        row = item["row"]
+        if not need or not is_engine_oil(row.name):
+            return False
+        bottles = self.toolbox.same_oil(row)
+        self._refresh([str(other.id) for other in bottles])
+
+        def counted(other: Any) -> Any:
+            current = self._current(str(other.id))
+            if current is None or self._barred(other, car_label):
+                return None
+            counts = self._counts(other, current)
+            return counts if oil_pack(other.name) else pack_counts(counts, 1)
+
+        return litres_held(bottles, counted) < need
 
     def _card(self, item: dict, language: str) -> dict:
         row, current = item["row"], self._current(item["product"])
@@ -1899,11 +1956,11 @@ class AssistantTurn:
             LOGGER.info("assistant_oil_quote_unpriced reason=%s", reason)
             return self._price_lines(asked_about, language), set()
 
-        oils: dict[str, list[dict]] = {}  # one oil by its title, with its quoted cards
+        oils: dict[str, list[dict]] = {}  # each oil once, with its quoted cards
         for card in named:
             if card["pack_litres"] and card["confidence"] != "check" \
                     and is_engine_oil((row := self._row_of(card)).name):
-                oils.setdefault(oil_title(row.name).casefold(), []).append(card)
+                oils.setdefault(oil_key(row.name, row.brand), []).append(card)
         if not oils:
             return unpriced("no_oil")
         litres = requested.get("litres")
@@ -1932,17 +1989,15 @@ class AssistantTurn:
             if not (is_oil_filter(name) and not accessory and product.get("price")
                     and any(stock.parse_count(counts.get(key)) for key in ("store", "tuz11"))):
                 oil_filter = None
-        bottles: dict[str, list] = {key: [] for key in oils}
-        for row in self.toolbox.index.rows():
-            if is_engine_oil(row.name) and (key := oil_title(row.name).casefold()) in bottles \
-                    and 0 < (oil_pack(row.name) or 0) < DRUM_LITRES:
-                maker = _maker(self._row_of(oils[key][0]).brand)
-                if not (maker and _maker(row.brand)) or maker == _maker(row.brand):
-                    bottles[key].append(row)
         priced: dict[str, tuple] = {}
         for key, found in oils.items():
             shown = {str(card["product"]["source_product_id"]) for card in found}
-            result = fill(self._bottles(bottles[key], shown, litres, decision["car_label"]), litres)
+            bottles = [row for row in self.toolbox.same_oil(self._row_of(found[0]))
+                       if 0 < (oil_pack(row.name) or 0) < DRUM_LITRES]
+            car = decision["car_label"]
+            # One code a size; every code only when that does not reach the litres.
+            result = fill(self._bottles(bottles, shown, litres, car), litres) \
+                or fill(self._bottles(bottles, shown, litres, car, every=True), litres)
             if result:
                 priced[key] = result
         LOGGER.info("assistant_oil_quote oils=%d priced=%d", len(oils), len(priced))
@@ -1978,13 +2033,15 @@ class AssistantTurn:
             lines.append(line)
         return "\n".join([*lines, words["foot"]]), dropped
 
-    def _bottles(self, rows: list, shown: set[str], litres: float,
-                 car_label: str) -> list[tuple[float, float, int]]:
+    def _bottles(self, rows: list, shown: set[str], litres: float, car_label: str,
+                 every: bool = False) -> list[tuple[float, float, int]]:
         """The pack sizes of one oil the shop can sell, as (litres, price, packs in stock),
         one row a size: a shown row where it alone makes the litres, else the row of that size
-        with the most in stock. Two codes of one name can differ in price."""
+        with the most in stock. Two codes of one name can differ in price. ``every`` gives
+        each row instead."""
         self._refresh([str(row.id) for row in rows])
         sizes: dict[float, tuple] = {}
+        entries: list[tuple[float, float, int]] = []
         for row in rows:
             current, size = self._current(str(row.id)), oil_pack(row.name)
             price = pack_price(row.price, size)
@@ -1994,9 +2051,11 @@ class AssistantTurn:
             packs = int(sum(stock.parse_count(counts.get(key)) or 0
                             for key in ("store", "tuz11")))
             rank = (str(row.id) in shown and packs * size >= litres, packs, -price)
+            if packs > 0:
+                entries.append((size, price, packs))
             if packs > 0 and (size not in sizes or rank > sizes[size][0]):
                 sizes[size] = (rank, (size, price, packs))
-        return [entry for _, entry in sizes.values()]
+        return entries if every else [entry for _, entry in sizes.values()]
 
     def _price_lines(self, cards: list[dict], language: str) -> str:
         """The price of each of these cards in words, for a customer who asked for it."""
@@ -2023,13 +2082,38 @@ class AssistantTurn:
             "grades", "capacity_l", "engine_code", "sources", "approval_options", "source_url")
             if key in needs}
 
+    def _log_need(self, need: float, source: str, products: list[dict],
+                  short: list[dict]) -> None:
+        """Which litres judged an oil offer. A number below the car's fill is the one way a
+        wrong reading could bring a short oil back, so it is logged as a warning."""
+        if not any(is_engine_oil(item["row"].name) for item in products):
+            return
+        toolbox = self.toolbox
+        fill_litres = max(toolbox.oil_fills) if toolbox.oil_fills \
+            else (toolbox.oil_fill or {}).get("litres")
+        lowered = source in ("finish", "oil_guide", "price") and bool(fill_litres) \
+            and need < fill_litres
+        LOGGER.log(logging.WARNING if lowered else logging.INFO,
+                   "assistant_oil_need litres=%g source=%s fill=%s short=%d", need, source,
+                   fill_litres, len(short))
+
     def _respond(self, decision: dict, status: str | None = None) -> dict:
         language = decision["language"]
         gone: list[dict] = []
         if self.audience == "public":
             kept: list[dict] = []
+            short: list[dict] = []
+            need, source = self._litres_needed(decision)
             for item in decision["products"]:
-                (kept if self._in_stock(item) else gone).append(item)
+                if not self._in_stock(item):
+                    gone.append(item)
+                elif self._short(item, need, decision["car_label"]):
+                    gone.append(item)
+                    short.append(item)
+                else:
+                    kept.append(item)
+            if need:
+                self._log_need(need, source, decision["products"], short)
             decision = {**decision, "products": kept}
             # A part that lost its only rows is not dropped in silence: it is named to be
             # checked, unless the model named what is missing itself.
@@ -2038,7 +2122,14 @@ class AssistantTurn:
                 and item["group"] not in {other["group"] for other in kept}))
             staff = decision.get("staff") or NO_STAFF
             if lost and not staff["missing"]:
-                decision["staff"] = {**staff, "missing": lost[:STAFF_MISSING_LIMIT]}
+                decision["staff"] = staff = {**staff, "missing": lost[:STAFF_MISSING_LIMIT]}
+            # Too little engine oil whose group another row keeps (or none) is still named.
+            if short and not any(is_engine_oil(item["row"].name) for item in kept) \
+                    and not any(item["group"] in staff["missing"] for item in short):
+                words = ENGINE_OIL.get(language, ENGINE_OIL["ka"])
+                if words not in staff["missing"]:
+                    decision["staff"] = {**staff, "missing":
+                                         [*staff["missing"], words][-STAFF_MISSING_LIMIT:]}
         cards = [self._card(item, language) for item in decision["products"]]
         # The prices asked for, written here from the cards: the model states no sum.
         prices = ""
@@ -2181,6 +2272,10 @@ class AssistantTurn:
             context["oil_product"] = oils[0]
         if toolbox and toolbox.oil_engine:
             context["oil_engine"] = toolbox.oil_engine
+        if toolbox:  # a look-up without a fill, or for another car, forgets the old one
+            context.pop("oil_fill", None)
+            if toolbox.oil_fill:
+                context["oil_fill"] = toolbox.oil_fill
         # A question asked while an oil look-up depended on the engine was about the engine.
         if asked and toolbox and toolbox.engine_split_car:
             context["engine_asked"] = toolbox.engine_split_car

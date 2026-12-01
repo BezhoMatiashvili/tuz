@@ -22,7 +22,7 @@ import httpx
 from automotive import assistant_oil_intake, assistant_prompt, stock
 from automotive.api import ConversationTurn, clamp_turn
 from automotive.assistant import HEDGE, _checked
-from automotive.assistant_oil_quote import oil_pack
+from automotive.assistant_oil_quote import oil_key, oil_pack
 from automotive.assistant_tools import (
     FILTER_GROUPS,
     OIL_GROUPS,
@@ -1910,9 +1910,9 @@ class ButtonTests(unittest.TestCase):
         self.assertEqual(context_of(third.requests[0])["your_suggestions"],
                          ["უკანა ხუნდები", "დისკები"])
         schema = tool_definitions()[-1]["input_schema"]["properties"]
-        self.assertEqual(list(schema), ["language", "car_label", "products", "oil_quote",
-                                        "price_of", "question", "options", "suggestions",
-                                        "reply", "notes", "outcome", "staff"])
+        self.assertEqual(list(schema), ["language", "car_label", "oil_litres", "products",
+                                        "oil_quote", "price_of", "question", "options",
+                                        "suggestions", "reply", "notes", "outcome", "staff"])
         self.assertEqual((schema["question"]["type"], schema["options"]["items"],
                           schema["suggestions"]["items"]),
                          ("string", {"type": "string"}, {"type": "string"}))
@@ -3062,7 +3062,7 @@ class ApprovalTests(unittest.TestCase):
     @staticmethod
     def oil_row(number, name, cross=""):
         return row(f"a{number}", str(7000 + number), name, "UNIVERSAL", "SHELL", "", cross,
-                   "40", "2", "0")
+                   "40", "8", "0")
 
     def test_every_oil_of_the_grade_is_listed_with_what_the_shop_holds(self):
         plain = [self.oil_row(n, f"ძრავის ზეთი A{n:02d} 5W30 1L") for n in range(30)]
@@ -3378,10 +3378,10 @@ class StandInTests(unittest.TestCase):
 
     def test_other_listed_viscosities_are_offered_beside_a_stocked_first_choice(self):
         first = ["ზეთი A 0W30 LL04 1L", "ზეთი BMW 0W30 LL01FE 1L"]
-        alone = self.guide(self.shop(first_store="1"))
+        alone = self.guide(self.shop(first_store="8"))
         self.assertEqual(self.offered(alone), (["0W-30"], "BMW Longlife-01 FE", first))
         self.assertIn("none filtered out", alone["note"])
-        both = [*self.shop(first_store="1"), self.oil_row(6, "E 5W40 LL01FE 1L")]
+        both = [*self.shop(first_store="8"), self.oil_row(6, "E 5W40 LL01FE 1L")]
         self.assertEqual(self.offered(self.guide(both)), (
             ["0W-30", "5W-40"], "BMW Longlife-01 FE", [*first, "ზეთი E 5W40 LL01FE 1L"]))
 
@@ -3403,12 +3403,11 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(self.offered(self.guide(rows))[:2], (["0W-30"], "BMW Longlife-01 FE"))
 
     def test_a_thinner_oil_is_never_offered(self):
-        for store in ("2", "0"):
+        for store, shown in (("8", ["ზეთი A 5W30 dexos1 1L"]), ("0", [])):
             rows = [self.oil_row(1, "A 5W30 dexos1 1L", store),
                     self.oil_row(2, "B 0W20 dexos1 1L")]
             content = self.guide(rows, standards=("GM dexos1",), listed=("5W-30", "0W-20"))
-            self.assertEqual(self.offered(content),
-                             (["5W-30"], "GM dexos1", ["ზეთი A 5W30 dexos1 1L"]), store)
+            self.assertEqual(self.offered(content), (["5W-30"], "GM dexos1", shown), store)
 
     def test_only_a_petrol_engine_takes_another_approval(self):
         rows = [self.oil_row(1, "A 5W30 LL04 1L", "0"), self.oil_row(2, "B 5W40 LL01 1L")]
@@ -3462,7 +3461,7 @@ class OilGuideRowsTests(unittest.TestCase):
         names = json.loads((Path(__file__).parent / "fixtures" / "shop_oil_names.json")
                            .read_text("utf-8"))
         cls.rows = [row(f"o{number}", str(5000 + number), oil["name"], oil["fits"],
-                        oil["brand"].upper(), "", "", "40", "2", "0")
+                        oil["brand"].upper(), "", "", "40", "8", "0")
                     for number, oil in enumerate(names)]
 
     def turn(self, message, asked, oil, *, memory=None, choice=None, finish=None,
@@ -3757,7 +3756,8 @@ class OilPriceLineTests(unittest.TestCase):
         return result["answer"].replace("\xa0", " "), shown
 
     def test_every_offered_oil_is_priced_for_the_litres_asked(self):
-        answer, shown = self.turn(self.finished())
+        # The model is sent back twice over the Pakelo, which cannot make five litres.
+        answer, shown = self.turn(self.finished(), self.finished(), self.finished())
         self.assertEqual(answer, "\n".join([
             "აი ფასები.",
             "5 ლ ზეთი + MANN ფილტრი (50 ₾):",
@@ -3805,10 +3805,10 @@ class OilPriceLineTests(unittest.TestCase):
         self.assertIn("• SYNTIUM PRIME E 5W40 (LL-01) PETRONAS: 2 × 4 ლ 160 ₾ = 320 ₾ (8 ლ)"
                       " → ფილტრით 370 ₾", answer)
 
-    def test_when_the_stock_reaches_no_oil_its_bottle_price_is_still_said(self):
-        answer, shown = self.turn(self.finished((("r2", "5W-30"),), filtered=False))
-        self.assertEqual(answer, "აი ფასები.\n• PAKELO KRYPTON XT SAE 5W-30: 1 ლ — 50 ₾")
-        self.assertEqual(shown, ["o2"])
+    def test_an_oil_the_stock_cannot_fill_is_neither_priced_nor_shown(self):
+        step = self.finished((("r2", "5W-30"),), filtered=False)
+        answer, shown = self.turn(step, step, step)
+        self.assertEqual((answer, shown), ("შევამოწმებ და დაგიბრუნდებით.", []))
 
     def test_a_quote_that_makes_no_total_still_says_the_bottle_prices(self):
         bottle = "აი ფასები.\n• BMW TWIN POWER TURBO 5W30 LL01: 1 ლ — 55 ₾"
@@ -4140,6 +4140,225 @@ class EngineSelectionTests(unittest.TestCase):
                            "conversational", "orchestration"):
                 self.assertFalse([line for line in imports if banned in line], (name, banned))
 
+
+class EnoughOilTests(unittest.TestCase):
+    """The owner's rule of 2026-12-01: an engine oil is offered only when the shop holds the
+    litres needed of it, all its bottle sizes together, in the shop and at its warehouse."""
+
+    ASKED = car(make="Toyota", model="Camry", year=2015, engine_litres=2.5, fuel="hybrid")
+    TEXT = "Toyota Camry 2015 2.5 ჰიბრიდი ზეთი"
+    CAN = "ძრავის ზეთი 1842.96.41/PAKELO KRYPTON HXT LA-V SAE 0W-20 4L"
+    BOTTLE = "ძრავის ზეთი 1842.96.47 PAKELO KRYPTON HXT LA-V SAE 0W-20 1L"
+    SHELL = "ძრავის ზეთი 600076030/Shell Helix Ultra SP 0W-20 1L"
+    VIPER = "სინთეტური ძრავის ზეთი SYNT.MOTOR OIL 0W20 SP / SP+ 4ლ"
+    HANDLES = {f"r{number}": f"e{number}" for number in range(1, 6)}
+
+    def rows(self, can=("4", "0"), bottle=("0", "0"), shell=("1", "0"), viper=("16", "0")):
+        return [row("e1", "30027212", self.CAN, "", "PAKELO", "", "", "60", *can),
+                row("e2", "30027211", self.BOTTLE, "", "PAKELO", "", "", "60", *bottle),
+                row("e3", "2060005853", self.SHELL, "", "SHELL", "", "", "45", *shell),
+                row("e4", "30031063", self.VIPER, "", "VIPER", "", "", "25", *viper),
+                row("e5", "2060000665", "ზეთის ფილტრი", "", "MANN", "HU816X", "", "50", "2")]
+
+    @staticmethod
+    def offer(*handles, outcome="offered", group="ძრავის ზეთი", **values):
+        products = [product(handle, confidence="spec", evidence="0W", group=group)
+                    for handle in handles]
+        return done(products=products, reply="აი ზეთი.", outcome=outcome, **values)
+
+    def turn(self, *steps, rows=None, message=TEXT, memory=None, oil=None, audience="public"):
+        script = Script(*steps)
+        oil = oil or Oil("0W-20", capacity=4.4)
+        result = run(service(script, rows=rows or self.rows(), oil=oil), message,
+                     dialogue={"audience": audience, "channel": "messenger",
+                               "memory": memory or {"handles": dict(self.HANDLES)}})
+        return result, script
+
+    @staticmethod
+    def shown(result):
+        return [card["product"]["source_product_id"] for card in result["cards"]]
+
+    def guide(self, asked=None, **values):
+        """The rows the oil lookup hands the model, by name, and what it says they need."""
+        _, script = self.turn(says(use("oil_guide", asked or self.ASKED)), done(), **values)
+        content, error = tool_results(script.requests[1])[0]
+        self.assertFalse(error, content)
+        return [item[1] for item in content.get("rows", [])], content
+
+    def test_the_lookup_lists_only_oils_the_shop_has_enough_of(self):
+        # Four litres of the Pakelo and one of the Shell for an engine that takes 4.4.
+        names, content = self.guide()
+        self.assertEqual(names, [self.VIPER])
+        self.assertEqual(content["needs"]["litres_needed"], 4.4)
+
+    def test_every_bottle_size_of_one_oil_counts_in_the_shop_and_the_warehouse(self):
+        for rows in (self.rows(bottle=("1", "0")), self.rows(bottle=("0", "1"))):
+            names, _ = self.guide(rows=rows)
+            self.assertEqual(sorted(names), sorted([self.CAN, self.BOTTLE, self.VIPER]))
+        names, _ = self.guide(rows=self.rows(shell=("2", "3")))
+        self.assertIn(self.SHELL, names)
+
+    def test_a_model_that_insists_still_shows_no_oil_there_is_too_little_of(self):
+        step = self.offer("r1", "r3", "r4")
+        result, script = self.turn(says(use("oil_guide", self.ASKED)), step, step, step)
+        self.assertEqual(self.shown(result), ["e4"])
+        self.assertIn("less than 4.4 litres", json.dumps(tool_results(script.requests[2])))
+
+    def test_a_later_question_about_the_oils_keeps_the_fill_of_the_car(self):
+        first, _ = self.turn(says(use("oil_guide", self.ASKED)), self.offer("r4"))
+        self.assertEqual(first["memory"]["followup"]["oil_fill"]["litres"], 4.4)
+        step = self.offer("r1", "r4", price_of=["r1", "r4"])
+        later, _ = self.turn(step, step, step, message="ზეთის ფასი", memory=first["memory"])
+        self.assertEqual(self.shown(later), ["e4"])
+        self.assertEqual(later["memory"]["followup"]["oil_fill"]["litres"], 4.4)
+
+    def test_the_litres_a_customer_wants_replace_the_fill(self):
+        asked = {**self.ASKED, "oil_litres": 1}
+        text = "Camry 2015 2.5 ჰიბრიდი, ერთი ლიტრი ჩასამატებლად"
+        names, _ = self.guide(asked, message=text)
+        self.assertEqual(sorted(names), sorted([self.CAN, self.SHELL, self.VIPER]))
+        with self.assertLogs("automotive.assistant", "WARNING") as logs:
+            result, _ = self.turn(says(use("oil_guide", asked)),
+                                  self.offer("r3", oil_litres=1), message=text)
+        self.assertEqual(self.shown(result), ["e3"])
+        self.assertIn("assistant_oil_need litres=1", logs.output[0])
+        # The price of that bottle next: the model says the litres again, and it stays.
+        later, _ = self.turn(self.offer("r3", oil_litres=1, price_of=["r3"]), message="ფასი?",
+                             memory=result["memory"])
+        self.assertEqual(self.shown(later), ["e3"])
+        # A full change after a top-up is judged by the car's fill again.
+        self.assertEqual(result["memory"]["followup"]["oil_fill"]["litres"], 4.4)
+
+    def test_a_price_for_more_litres_than_there_are_offers_nothing(self):
+        step = self.offer("r3", oil_quote={"oil_ids": ["r3"], "filter_id": "", "litres": 5})
+        result, _ = self.turn(step, step, step, message="5 ლიტრი რა ღირს?")
+        self.assertEqual((result["outcome"], result["cards"]), ("sold_out", []))
+
+    def test_the_engine_size_is_not_read_as_litres_of_oil(self):
+        names, _ = self.guide({**self.ASKED, "oil_litres": 2.5})
+        self.assertEqual(names, [self.VIPER])
+
+    def test_without_a_known_fill_one_pack_is_enough(self):
+        step = self.offer("r3")
+        result, _ = self.turn(says(use("oil_guide", self.ASKED)), step,
+                              oil=Oil("0W-20", capacity=None))
+        self.assertEqual(self.shown(result), ["e3"])
+        self.assertNotIn("oil_fill", result["memory"]["followup"])
+
+    def test_another_cars_lookup_forgets_the_last_fill(self):
+        first, _ = self.turn(says(use("oil_guide", self.ASKED)), self.offer("r4"))
+        prius = car(make="Toyota", model="Prius", year=2008, engine_litres=1.5, fuel="hybrid")
+        later, _ = self.turn(says(use("oil_guide", prius)), self.offer("r3"),
+                             message="Prius 2008 1.5 ჰიბრიდი ზეთი", memory=first["memory"],
+                             oil=Oil("0W-20", capacity=None))
+        self.assertEqual(self.shown(later), ["e3"])
+        self.assertNotIn("oil_fill", later["memory"]["followup"])
+
+    def test_with_no_oil_enough_the_staff_check_and_are_told(self):
+        rows = self.rows(viper=("4", "0"))
+        names, content = self.guide(rows=rows)
+        self.assertEqual(names, [])
+        self.assertIn("staff.missing", content["note"])
+        step = self.offer("r1")
+        result, _ = self.turn(says(use("oil_guide", self.ASKED)), step, step, step, rows=rows)
+        self.assertEqual((result["outcome"], result["answer"], result["cards"]),
+                         ("sold_out", "შევამოწმებ და დაგიბრუნდებით.", []))
+        alerts = turn_alerts({**result, "engine_status": "OK"}, self.TEXT)
+        self.assertEqual([(alert.kind, alert.reason) for alert in alerts.drafts],
+                         [("part_not_found", "sold_out")])
+
+    def test_an_oil_dropped_beside_its_filter_is_still_named(self):
+        for group in ("", "ზეთის შეცვლა"):
+            step = done(products=[product("r1", confidence="spec", evidence="0W", group=group),
+                                  product("r5", evidence="HU816X", group=group)],
+                        reply="აი.", outcome="offered")
+            result, _ = self.turn(says(use("oil_guide", self.ASKED)), step, step, step)
+            self.assertEqual(self.shown(result), ["e5"])
+            self.assertIn("ძრავის ზეთი: შევამოწმებ და დაგიბრუნდებით.", result["answer"])
+
+    def test_an_oil_dropped_while_another_part_is_missing_is_named_too(self):
+        step = done(products=[product("r1", confidence="spec", evidence="0W", group="ძრავის ზეთი"),
+                              product("r5", evidence="HU816X", group="ზეთის ფილტრი")],
+                    reply="აი.", outcome="offered",
+                    staff={"intent": "none", "note": "x", "phone": "",
+                           "missing": ["ჰაერის ფილტრი"]})
+        result, _ = self.turn(says(use("oil_guide", self.ASKED)), step, step, step)
+        self.assertEqual(self.shown(result), ["e5"])
+        self.assertEqual(result["staff"]["missing"], ["ჰაერის ფილტრი", "ძრავის ზეთი"])
+
+    def test_too_little_of_the_first_viscosity_gives_way_to_a_listed_one(self):
+        rows = [StandInTests.oil_row(1, "BMW 0W30 LL01FE 1L", "2"),
+                StandInTests.oil_row(6, "E 5W40 LL01FE 1L", "8")]
+        names, content = self.guide(
+            StandInTests.ASKED, rows=rows, message=StandInTests.TEXT,
+            oil=Oil(standards=StandInTests.BMW, grades=StandInTests.LISTED, capacity=6.5))
+        self.assertEqual((names, content["needs"]["grades"]), (["ზეთი E 5W40 LL01FE 1L"],
+                                                              ["5W-40"]))
+
+    def test_other_fluids_and_the_staff_chat_are_judged_as_before(self):
+        gear = [*self.rows(), row("e6", "9", "ტრანსმისიის ზეთი ATF 1L", "", "FEBI", "", "",
+                                  "70", "1")]
+        memory = {"handles": {"r6": "e6", "r1": "e1"},
+                  "followup": {"vehicle": {}, "oil_fill": {"car": "x", "litres": 4.4}}}
+        step = done(products=[product("r6", confidence="spec", evidence="ATF")],
+                    reply="აი.", outcome="offered")
+        result, _ = self.turn(step, rows=gear, message="კოლოფის ზეთი?", memory=memory)
+        self.assertEqual(self.shown(result), ["e6"])
+        staff, _ = self.turn(says(use("oil_guide", self.ASKED)), self.offer("r1"),
+                             audience="staff")
+        self.assertEqual(self.shown(staff), ["e1"])
+
+    def test_a_search_shows_the_model_how_many_litres_of_an_oil_there_are(self):
+        _, script = self.turn(says(use("search_catalog", search(part=["PAKELO"]))), done(),
+                              rows=self.rows(bottle=("1", "0")))
+        content, _ = tool_results(script.requests[1])[0]
+        self.assertEqual({entry["same_oil_litres"] for entry in content["oil_packs"].values()},
+                         {5})
+
+    def test_two_codes_of_one_bottle_make_the_litres_together(self):
+        name = "ძრავის ზეთი BMW TWIN POWER TURBO 0W20 LL17 FE"
+        rows = [row("o1", "20419571", name, "", "", "", "", "55", "1"),
+                row("o2", "20419572", name, "", "", "", "", "61", "6")]
+        asked = done(products=[product("r1", confidence="spec", evidence="LL17")],
+                     reply="აი.", outcome="offered",
+                     oil_quote={"oil_ids": ["r1"], "filter_id": "", "litres": 7})
+        result, _ = self.turn(asked, rows=rows, message="7 ლიტრი რა ღირს?",
+                              memory={"handles": {"r1": "o1"}})
+        self.assertIn("421", result["answer"])
+
+    def test_one_oil_is_known_however_the_shop_writes_its_boxes(self):
+        same = (
+            ((self.CAN, "PAKELO"), (self.BOTTLE, "PAKELO")),
+            (("ძრავის ზეთი MOTOR OIL 5W30 SN/CF 1 LT VIP0007", "VIPER"),
+             ("ძრავის ზეთი MOTOR OIL 5W30 SN/CF 4 LT VIP0008", "VIPER")),
+            (("ძრავის ზეთი 872368 MAXLIFE C3 5W30 4/4 L SW", "VALVOLINE"),
+             ("ძრავის ზეთი 872369/MAXLIFE C3 5W30 12/1 L SW 872369", "VALVOLINE")),
+            (("ძრავის ზეთი p01d690-00/EDGE 5W-30 M 1LTX12", "CASTROL"),
+             ("ძრავის ზეთი p01e5d1-00/EDGE 5W-30 M 4LT X 4", "CASTROL")),
+            (("ძრავის ზეთი MAGNATEC 5W-30 DX, 12X1 LT", "CASTROL"),
+             ("ძრავის ზეთი MAGNATEC 5W-30 DX, 4X4 LT", "CASTROL")),
+            (("ძრავის ზეთი S-OIL 7 RED #9 SP 0W-20-1L", ""),
+             ("ძრავის ზეთი S-OIL 7 RED #9 SP 0W-20-4L", "")),
+            (("ძრავის ზეთი FAVORIT 5W40 1 LIT", ""), ("ძრავის ზეთი FAVORIT 5W40 4 LIT", "")),
+            (("ზეთი SYNTIUM PRIME E 5W40 (LL-01) 1L", "PETRONAS"),
+             ("ზეთი SYNTIUM PRIME E 5W40 (LL-01) 4L PETRONAS", "petronas")),
+            (("ძრავის ზეთი TOP TEC 4600 5W30 1L", ""), ("ძრავის ზეთი Top Tec 4600 5W-30 5L", "")),
+        )
+        for first, second in same:
+            with self.subTest(first=first[0]):
+                self.assertEqual(oil_key(*first), oil_key(*second))
+        different = (
+            ("ძრავის ზეთი PAKELO KRYPTON XT LA SAE 5W-30 1L",
+             "ძრავის ზეთი PAKELO KRYPTON XT LA-V SAE 5W-30 1L"),
+            ("ზეთი MOBIL 1 ESP 5W30 (504/507) 1L", "ზეთი MOBIL 1 ESP 5W30 (508/509) 1L"),
+            ("ძრავის ზეთი SHELL HELIX HX7 5W40 4L", "ძრავის ზეთი SHELL HELIX HX8 5W40 4L"),
+            ("ზეთი BMW TWIN POWER TURBO 5W30 LL01 1L", "ზეთი BMW TWIN POWER TURBO 5W30 LL04 1L"),
+            ("ძრავის ზეთი EDGE 5W-30 C3 1LT X 12", "ძრავის ზეთი EDGE 5W-30 M 1LT X 12"),
+            ("ზეთი MOBIL SUPER 3000 X1 5W40 1L", "ზეთი MOBIL SUPER 3000 X2 5W40 1L"),
+        )
+        for first, second in different:
+            with self.subTest(first=first):
+                self.assertNotEqual(oil_key(first, ""), oil_key(second, ""))
 
 if __name__ == "__main__":
     unittest.main()

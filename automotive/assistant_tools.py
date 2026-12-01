@@ -26,10 +26,14 @@ from automotive.assistant_catalog import CROSS_SHOWN, SearchError
 from automotive.assistant_oil_quote import (
     is_engine_oil,
     is_oil,
+    litres_held,
+    maker,
     oil_grade_conflict,
+    oil_key,
     oil_pack,
     pack_counts,
     pack_price,
+    wanted_litres,
 )
 from automotive.catalog_api import CATEGORY_TERMS
 from automotive.codes import latin, normalize_code
@@ -318,6 +322,7 @@ def tool_definitions(ttl: str = "") -> list[dict]:
             **copy.deepcopy(car),
             "engine_words": {"type": "string", "description": prompt.FIELD_DESCRIPTIONS[
                 "engine_words"]},
+            "oil_litres": _field("number", "oil_litres"),
             "market": {"type": "string", "description":
                        "Original vehicle sales market from reliable evidence or the user, "
                        "such as US. Leave empty when unknown."},
@@ -342,6 +347,7 @@ def tool_definitions(ttl: str = "") -> list[dict]:
         "finish": _schema({
             "language": _field("string", "language", enum=list(LANGUAGES)),
             "car_label": _field("string", "car_label"),
+            "oil_litres": _field("number", "oil_litres"),
             "products": _field("array", "products", items=product),
             "oil_quote": {
                 **_schema({
@@ -528,6 +534,14 @@ class Toolbox:
         self.oil_requirement = self.oil_required = ""
         self.oil_research: dict[str, dict[str, dict]] = {}
         self._oil_states: dict[str, str] = {}
+        # The litres of engine oil an offer must be able to supply: the car's fill (kept for
+        # later turns as {"car", "litres"}), the amount the customer wants instead, and the
+        # engine size, which is no amount of oil.
+        self.oil_fill: dict | None = None
+        self.oil_fills: list[float] = []
+        self.oil_asked: float | None = None
+        self.oil_engine_litres: Any = None
+        self._by_oil: dict[str, list] | None = None
         self.customer_vehicle_text = ""
         self.customer_message = ""
         self._crawled_down = False
@@ -552,6 +566,30 @@ class Toolbox:
         """The catalogue row behind a handle the model was shown, or None."""
         product_id = self.handles.get(handle_of(handle))
         return self.index.row(product_id) if product_id is not None else None
+
+    def same_oil(self, row: Any) -> list[Any]:
+        """The row and the shop's other bottles of the same oil, which one fill can be made
+        of together. A drum or a large pail is no bottle of another row's."""
+        if self._by_oil is None:
+            found: dict[str, list] = {}
+            for other in self.index.rows():
+                if is_engine_oil(other.name) and 0 < (oil_pack(other.name) or 0) < DRUM_LITRES \
+                        and not oil_grade_conflict(other.name, other.code):
+                    found.setdefault(oil_key(other.name, other.brand), []).append(other)
+            self._by_oil = found
+        made = maker(row.brand)
+        return [row, *(other for other in self._by_oil.get(oil_key(row.name, row.brand), ())
+                       if str(other.id) != str(row.id)
+                       and (not (made and maker(other.brand)) or made == maker(other.brand)))]
+
+    def shelf_litres(self, row: Any) -> float:
+        """The litres the shop and its warehouse hold of this row's oil, by the snapshot."""
+        return litres_held(self.same_oil(row), lambda other: pack_counts(
+            {"store": other.store, "tuz11": other.warehouse}, oil_pack(other.name) or 1))
+
+    def can_supply(self, row: Any, need: float | None) -> bool:
+        """Whether a customer can be served ``need`` litres of this engine oil (None: one pack)."""
+        return _sellable(row) and (not need or self.shelf_litres(row) >= need)
 
     def confirmed_part(self, row: Any, sourced: set[str]) -> bool:
         return not is_oil(row.name) and bool(self.index.article_numbers(row) & sourced)
@@ -594,6 +632,8 @@ class Toolbox:
                             "litres": litres, "price": pack_price(row.price, litres),
                             "stock": pack_counts({"store": row.store, "tuz11": row.warehouse},
                                                  litres)}
+                        if self.audience == "public" and is_engine_oil(row.name):
+                            packs[rendered[-1][0]]["same_oil_litres"] = self.shelf_litres(row)
                 count += len(rendered)
                 return rendered
             if isinstance(value, Listed):
@@ -1644,12 +1684,17 @@ class Toolbox:
             configuration = {key: value for key, value in configuration.items()
                              if key != "engine_code"}
         if evidence := self.oil_evidence(vin, configuration):
+            factory = self.decoded_vehicle if vin or self._decoded_car(configuration) else {}
+            self._note_need(self._car_key(configuration), args,
+                            configuration.get("displacement_l") or factory.get("displacement_l"),
+                            (evidence.data.get("needs") or {}).get("capacity_l"))
             return self._with_spec_oils(evidence)
         car = self._oil_car(vin, configuration)
         if not all(car.get(key) for key in assistant_followup.IDENTITY):
             raise ToolError("oil_guide needs the car: make, model or year is missing.",
                             "Call it with use_vin false and make, model and year filled.")
         key = self._car_key(car)
+        self._note_need(key, args, car.get("displacement_l"), None)
         if not (car.get("engine_code") or (car.get("displacement_l") and car.get("fuel"))):
             described, listed = self._described_engine(car, configuration, args)
             if not described:
@@ -1675,17 +1720,19 @@ class Toolbox:
         needs: dict = {"grades": [answer["grade"]], "sources": [OIL_SOURCE]}
         if answer.get("capacity_l"):
             needs["capacity_about_l"] = answer["capacity_l"]
+        need = self._note_need(key, args, car.get("displacement_l"), answer.get("capacity_l"))
         oils = self._engine_oils(lambda row: normalize_grade(row.name) == answer["grade"])
         standards = answer.get("standards") or []
         required, self.oil_required = assistant_oil_intake.requirement(
             standards, [f"{row.name} {states}" for row, states in oils])
         listed = answer.get("grades") or [answer["grade"]]
-        widened = self._maker_oils(listed, standards, required, self.oil_required, oils, car)
+        widened = self._maker_oils(listed, standards, required, self.oil_required, oils, car,
+                                   need)
         if widened:
             required, self.oil_required, oils = widened
             # The viscosities an offer can be made in, the lookup's order.
             needs["grades"] = list(dict.fromkeys(
-                normalize_grade(row.name) for row, states in oils if _sellable(row)
+                normalize_grade(row.name) for row, states in oils if self.can_supply(row, need)
                 and assistant_oil_intake.covers(assistant_oil_intake.approval_keys(
                     f"{row.name} {states}"), {self.oil_required})))
         self.oil_requirement = required
@@ -1693,6 +1740,12 @@ class Toolbox:
             needs["required"] = required
         if standards and self.audience != "public":
             needs["approvals"] = standards
+        carried = len(oils)
+        if need and self.audience == "public":
+            # After the requirement is read from every oil: stock never changes what fits.
+            oils = [item for item in oils if self.can_supply(item[0], need)]
+            needs["litres_needed"] = need
+        short = len(oils) < carried
         several = len(needs["grades"]) > 1
         note = (("needs.grades are the viscosities this engine takes, the recommended one first,"
                  if several else "needs.grades is the viscosity this engine takes") +
@@ -1706,13 +1759,21 @@ class Toolbox:
                          "and no other. " if several else "") +
                      "No other search is needed.")
         elif oils:
-            note += ("rows are every engine oil of this grade the shop carries, none filtered "
-                     "out: read name and states, " + (
+            note += (("rows are the shop's engine oils of this grade that it holds at least "
+                      "needs.litres_needed litres of" if short else
+                      "rows are every engine oil of this grade the shop carries, none filtered "
+                      "out") + ": read name and states, " + (
                          "offer only those that show needs.required, as spec with that "
                          "fragment as evidence, and say you found none when none does. "
                          if required else
                          "offer from them as spec with the grade as evidence. ") +
                      "No other search is needed.")
+        elif carried:
+            note += ("The shop holds less than needs.litres_needed litres of every engine oil "
+                     "of this grade. Offer no oil: name it in staff.missing (\"ძრავის ზეთი\") "
+                     "and write the litres needed in staff.note. With other parts offered keep "
+                     "their outcome, else outcome sold_out. finish still needs a short reply "
+                     "and one suggestion; with nothing to offer the backend replaces both.")
         else:
             note += ("The shop's catalogue lists no engine oil of this grade. Offer no oil: "
                      "outcome nothing_found with the oil named in staff.missing "
@@ -1720,11 +1781,25 @@ class Toolbox:
         note += " Never say that the shop or its staff will check or confirm anything."
         if oils and self.audience == "public":
             note += (" store and warehouse count litres: a row is in stock only when one of "
-                     "them is at least its pack_litres. Offer no other row.")
+                     "them is at least its pack_litres. Offer no other row." if not short else
+                     " Offer no other oil than these rows: of any other the shop has too little.")
         data = {"status": "answered", "needs": needs, "note": note}
         if oils:
             data["rows"] = OilList([row for row, _ in oils], [[states] for _, states in oils])
         return Output(data, ("states",) if oils else ())
+
+    def _note_need(self, car_key: str, args: dict, engine: Any,
+                   fill_litres: Any) -> float | None:
+        """The litres this look-up's oil offer must be able to supply: what the customer wants,
+        else the car's fill, else None. The fill is kept for this car's later turns."""
+        if self.oil_fill and self.oil_fill.get("car") != car_key:
+            self.oil_fill = None  # another car: the last one's fill says nothing about it
+        self.oil_engine_litres = engine = engine or args.get("engine_litres") or None
+        self.oil_asked = asked = wanted_litres(args.get("oil_litres"), engine)
+        if fill_litres:
+            self.oil_fill = {"car": car_key, "litres": fill_litres}
+            self.oil_fills.append(fill_litres)
+        return asked or fill_litres or None
 
     def _oil_car(self, vin: str | None, configuration: dict) -> dict:
         """The car an oil lookup is about. What the customer stated comes before the VIN's
@@ -1826,7 +1901,8 @@ class Toolbox:
         return Output({"status": "engine_ambiguous", "note": note})
 
     def _maker_oils(self, listed: list[str], standards: list[str], required: str, key: str,
-                    oils: list[tuple[Any, str]], car: dict) -> tuple | None:
+                    oils: list[tuple[Any, str]], car: dict,
+                    need: float | None) -> tuple | None:
         """For a customer whose engine is bound to a maker approval: the words and key to meet
         and the oils to offer from, when the lookup's other viscosities (never thinner when hot
         than its first) add to the first one's oils. They add those with a stocked oil showing
@@ -1841,18 +1917,19 @@ class Toolbox:
             return assistant_oil_intake.approval_keys(f"{item[0].name} {item[1]}")
 
         def showing(found: str, items: list) -> list[tuple[Any, str]]:
-            return sorted((item for item in items if _sellable(item[0])
+            return sorted((item for item in items if self.can_supply(item[0], need)
                            and assistant_oil_intake.covers(claims(item), {found})),
                           key=lambda item: listed.index(normalize_grade(item[0].name)))
 
         more = self._engine_oils(
-            lambda row: _sellable(row) and normalize_grade(row.name) in others)
+            lambda row: normalize_grade(row.name) in others and is_engine_oil(row.name)
+            and self.can_supply(row, need))
         extra = showing(key, more)
         if showing(key, oils):
             return (required, key, oils + extra) if extra else None
         if extra:
             return required, key, extra
-        pool = [item for item in oils if _sellable(item[0])] + more
+        pool = [item for item in oils if self.can_supply(item[0], need)] + more
         # Another approval only for an engine known to burn petrol: a particle filter does not
         # take every approval of its maker.
         same_only = not (car.get("fuel") and not assistant_followup.conflicts(
