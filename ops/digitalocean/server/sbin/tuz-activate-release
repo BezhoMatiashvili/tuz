@@ -18,6 +18,10 @@ name="${1:?usage: tuz-activate-release <name> < release.tar.gz}"
 # shellcheck disable=SC1091
 . /etc/tuz/postgres.env
 
+# One release change at a time: the dashboard's switch (tuz-release) takes the same lock.
+exec 9> /run/tuz-release.lock
+flock -w 600 9 || { echo "error: another release change is running" >&2; exit 1; }
+
 release="/opt/tuz/releases/$name"
 # Interpreters and the download cache live outside /root so the service accounts can read
 # the interpreter a release's virtual environment points at.
@@ -59,8 +63,12 @@ echo "current release: $name"
 systemctl try-restart tuz-site.service tuz-meta-receiver.service tuz-messenger.service \
     tuz-parts-crawler.service
 
-# Keep the five newest releases besides the one in use and the one before it.
+# Keep the five newest releases besides the one in use and the one before it, and the ones the
+# testers' channel runs or goes back to (/opt/tuz/testers, written by tuz-release).
+testers="$(readlink /opt/tuz/testers 2>/dev/null || true)"
+testers_previous="$(cat /opt/tuz/testers.previous 2>/dev/null || true)"
 find /opt/tuz/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn \
     | awk 'NR > 5 { print $2 }' | while IFS= read -r old; do
-        [[ "$old" == "$release" || "$old" == "$previous" ]] || rm -rf "$old"
+        [[ "$old" == "$release" || "$old" == "$previous" || "$old" == "$testers" \
+            || "$old" == "$testers_previous" ]] || rm -rf "$old"
     done

@@ -73,6 +73,9 @@ install -m 0644 "$here"/systemd/* /etc/systemd/system/
 systemctl daemon-reload
 tuz-data-permissions
 
+step "release channels"
+"$here/sbin/tuz-install-channels" "$here"
+
 step "database server"
 install -m 0644 "$here/postgres.compose.yaml" /opt/tuz/postgres/compose.yaml
 if [[ ! -f /etc/tuz/postgres.env ]]; then

@@ -90,6 +90,10 @@ def _site_settings() -> dict:
         "site_database_url": os.getenv("AUTOMOTIVE_SITE_DATABASE_URL", ""),
         "site_chat_log_path": os.getenv("AUTOMOTIVE_SITE_CHAT_LOG_PATH",
                                         "data/chat_logs/site_chat_log.sqlite3"),
+        # Where the server's release helper keeps the files the Versions page reads and the
+        # folder the site leaves its switch requests in (an empty value means the default).
+        "release_state_dir": (os.getenv("AUTOMOTIVE_RELEASE_DIR", "").strip()
+                              or "/var/lib/tuz-release"),
         **limits,
     }
 
@@ -185,6 +189,7 @@ class Settings:
     site_vin_daily_decodes: int = 200
     site_chat_log_path: str = ""
     site_chat_log_retention_days: int = 30
+    release_state_dir: str = "/var/lib/tuz-release"
 
     @classmethod
     def from_env(cls) -> Settings:

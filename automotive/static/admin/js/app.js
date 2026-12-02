@@ -20,6 +20,7 @@ import * as offers from './views/offers.js';
 import * as overview from './views/overview.js';
 import * as prompts from './views/prompts.js';
 import * as users from './views/users.js';
+import * as versions from './views/versions.js';
 
 const ROUTES = [
   { pattern: /^\/admin$/, view: overview, nav: 'overview', title: 'nav.overview' },
@@ -48,16 +49,18 @@ const ROUTES = [
   },
   { pattern: /^\/admin\/users$/, view: users, nav: 'users', title: 'nav.users', admin: true },
   { pattern: /^\/admin\/audit$/, view: audit, nav: 'audit', title: 'audit.title', admin: true },
+  { pattern: /^\/admin\/versions$/, view: versions, nav: 'versions', title: 'nav.versions', admin: true },
   { pattern: /^\/admin\/account$/, view: account, nav: 'account', title: 'nav.account' },
   { pattern: /^\/admin\/more$/, view: more, nav: 'more', title: 'nav.more' },
 ];
 // Where each sidebar entry lives on the phone tab bar.
 const TAB_OF = { overview: 'overview', live: 'live', inventory: 'inventory', offers: 'offers',
-  content: 'more', users: 'more', audit: 'more', account: 'more', more: 'more', facebook: 'more', prompts: 'more' };
+  content: 'more', users: 'more', audit: 'more', account: 'more', more: 'more', facebook: 'more', prompts: 'more',
+  versions: 'more' };
 const ICON_OF = { overview: 'overview', live: 'bell', inventory: 'inventory', offers: 'tag',
   content: 'content',
   users: 'users', audit: 'audit', account: 'account', more: 'more', facebook: 'spark',
-  prompts: 'chat' };
+  prompts: 'chat', versions: 'branch' };
 
 const app = document.getElementById('app');
 let main = null;
@@ -70,6 +73,7 @@ let restoring = false;
 let leaving = false; // the person already agreed to drop unsaved changes for the next move
 let alertBar = null; // alarm problems on every page but Live (which shows its own banners)
 let alertSignature = '';
+let quiet = false; // a switch is restarting the server: "connection lost" is expected
 
 function pathOf(url) {
   return (url.pathname.replace(/\/+$/, '') || '/admin') + url.search;
@@ -123,7 +127,7 @@ function drawShell() {
   const admin = isAdmin();
   const active = current && current.route ? current.route.nav : '';
   const side = ['overview', 'live', 'inventory', admin && 'offers', admin && 'content', admin && 'facebook',
-    admin && 'prompts', admin && 'users', admin && 'audit', 'account'].filter(Boolean);
+    admin && 'prompts', admin && 'users', admin && 'audit', admin && 'versions', 'account'].filter(Boolean);
   const tabs = ['overview', 'live', 'inventory', admin && 'offers', 'more'].filter(Boolean);
   const signOutButton = h('button', { type: 'button', class: 'sidebar__item sidebar__item--button' },
     icon('signout', 20), h('span', { text: t('nav.sign_out') }));
@@ -164,7 +168,7 @@ function drawAlertBar() {
   const onLive = Boolean(current && current.route && current.route.view === live);
   const items = onLive ? [] : [
     snap.signedOut ? 'signed_out' : '',
-    !snap.signedOut && snap.offline ? 'offline' : '',
+    !snap.signedOut && snap.offline && !quiet ? 'offline' : '',
     !snap.signedOut && !snap.offline && snap.soundOn && snap.soundLocked && snap.badge > 0
       ? 'sound_blocked' : '',
   ].filter(Boolean);
@@ -194,6 +198,18 @@ function buildShell() {
 
 // -- router ----------------------------------------------------------------------------
 
+function setQuiet(on) {
+  const next = Boolean(on);
+  if (next === quiet) {
+    return;
+  }
+  quiet = next;
+  drawAlertBar();
+  if (!next) {
+    watch.refresh();
+  }
+}
+
 const ctx = {
   get user() {
     return getUser();
@@ -212,6 +228,9 @@ const ctx = {
   signOut,
   toggleLanguage,
   otherLang,
+  /** Silence the "connection lost" bar while a switch restarts the server; on false the
+   * watcher asks again at once, so an old offline answer does not outlive the restart. */
+  quiet: setQuiet,
 };
 
 function setTitle(route) {
@@ -248,6 +267,7 @@ function render(moveFocus) {
     current.handle.destroy();
   }
   guard = null;
+  setQuiet(false); // only the page that holds a switch keeps it quiet
   current = { route, handle: null };
   drawShell();
   setTitle(route);

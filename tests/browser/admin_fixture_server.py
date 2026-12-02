@@ -7,14 +7,19 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
+import json
+import os
 import random
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 
@@ -23,6 +28,7 @@ from automotive.chat_log import SCHEMA as CHAT_LOG_SCHEMA
 from automotive.config import Settings
 from automotive.site_catalog import Catalog
 from automotive.site_content import DEFAULT_SECTIONS
+from automotive.site_versions import VersionsStore
 from tests.test_site_admin import SERVICE
 from tests.test_site_catalog import ROWS, row
 from tests.test_site_guard import (
@@ -241,6 +247,189 @@ def sample_offers(repository: FakeSiteRepository, stock: list[dict]) -> None:
         "items": [{**item, "price": 5.9} for item in pick("სანთელი", count=3)]})
 
 
+def _utc(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _commit(name: str) -> str:
+    return hashlib.sha1(name.encode()).hexdigest()
+
+
+# Newest first: key, subject, branches, on main's line, CI, refusal for everyone, refusal for the
+# testers, channels it ran on. The release the helper would report is invented too.
+COMMITS = (
+    ("preview", "Show prices in the offer preview", ["feat/offers"], False, "none",
+     "NOT_ON_MAIN", "NEEDS_MIGRATION", ()),
+    ("pages", "Add the versions page to the dashboard", ["feat/versions"], False, "none",
+     "NOT_ON_MAIN", None, ()),
+    ("long", "Keep long names inside the row " + "wrapping" * 8,
+     ["feat/" + "a-very-long-branch-name-" * 4 + "end", "wip"], False, "none",
+     "NOT_ON_MAIN", None, ()),
+    ("discounts", "Add discounts, bundles and service details to the dashboard", ["main"], True,
+     "success", None, None, ("testers",)),
+    ("testers", "Let a testers' Messenger worker answer beside the main one", ["main"], True,
+     "success", "ALREADY_RUNNING", None, ("everyone", "testers")),
+    ("oil", "Offer only oil the shop holds enough of", ["main"], True, "success", None, None,
+     ("everyone",)),
+    ("hello", "Answer a bare hello with the greeting alone", ["main"], True, "failure",
+     "CI_FAILED", None, ()),
+    ("greet", "Greet a new Messenger conversation in the reply's language", ["main"], True,
+     "pending", "CI_PENDING", None, ()),
+    ("photos", "Read part labels from customer photos", ["main"], True, "unknown",
+     "CI_UNKNOWN", None, ()),
+    ("rollback", "Change how long replies are split", ["main"], True, "success", None, None, ()),
+    ("build", "Tighten the part search index", ["main"], True, "success", None, None, ()),
+    ("schema", "Add a table for order notes", ["main"], True, "success", "NEEDS_MIGRATION",
+     "NEEDS_MIGRATION", ("everyone",)),
+    *((f"old{n}", f"Older change {n}", ["main"], True, "success", "NO_VERSIONS_FEATURE",
+       "NO_TESTERS_FEATURE", ("everyone",)) for n in range(1, 13)),
+)
+# What the stand-in helper does with a request, by the commit asked for.
+SWITCH_ENDS = {"rollback": ("rolled_back", "HEALTH_FAILED", "health: the site probe never "
+                            "reported the new release"),
+               "build": ("failed", "BUILD_FAILED", "uv sync exited with status 1")}
+STEP_NAMES = ("queued", "checking", "building", "preflight", "switching", "verifying")
+
+
+class FixtureVersions(VersionsStore):
+    """The release helper's folder in a temp directory, with a stand-in for the helper.
+
+    A switch request is picked up on the next read and then advances one step per read, so the
+    page's progress can be watched; ``hold`` keeps it at one step until a check lets go.
+    Switching to "rollback" ends rolled back, to "build" fails, to anything else succeeds."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory)
+        self.variant, self.hold = "normal", ""
+        self.job: dict | None = None
+        self.catalog: dict = {}
+        self._worker = threading.Lock()
+        self.reset()
+
+    def reset(self, variant: str = "normal", hold: str = "") -> None:
+        """Back to a known folder: ``variant`` is normal, testers_off or stale."""
+        with self._worker:
+            self.variant, self.hold, self.job = variant, hold, None
+            requests = self.directory / "requests"
+            requests.mkdir(parents=True, exist_ok=True)
+            for leftover in requests.iterdir():
+                leftover.unlink()
+            (self.directory / "status.json").unlink(missing_ok=True)
+            self.catalog = self._new_catalog(variant)
+            self._store("catalog.json", self.catalog)
+            self._store("history.json", [
+                {"at": _utc(NOW - timedelta(days=2)), "channel": "everyone",
+                 "from": _commit("oil"), "to": _commit("testers"), "by": "ssh", "result": "done"},
+                {"at": _utc(NOW - timedelta(days=1)), "channel": "testers",
+                 "from": _commit("testers"), "to": _commit("discounts"), "by": "panel:boss",
+                 "result": "done"},
+                {"at": _utc(NOW - timedelta(hours=20)), "channel": "testers",
+                 "from": _commit("discounts"), "to": _commit("rollback"), "by": "panel:boss",
+                 "result": "rolled_back"}])
+
+    def _store(self, name: str, document: object) -> None:
+        temporary = self.directory / f".{name}.tmp"
+        temporary.write_text(json.dumps(document), encoding="utf-8")
+        os.replace(temporary, self.directory / name)
+
+    def _new_catalog(self, variant: str) -> dict:
+        testers_on = variant != "testers_off"
+        generated = NOW - timedelta(minutes=20 if variant == "stale" else 0)
+        return {
+            "schema": 1, "generated_at": _utc(generated),
+            "mirror": {"ok": True, "fetched_at": _utc(generated)},
+            "channels": {
+                "everyone": {"installed": True, "sha": _commit("testers"),
+                             "since": _utc(NOW - timedelta(days=2)),
+                             "workers": {"running": True}},
+                "testers": {"installed": testers_on,
+                            "sha": _commit("discounts") if testers_on else "",
+                            "since": _utc(NOW - timedelta(days=1)) if testers_on else None,
+                            "workers": {"running": testers_on}}},
+            "commits": [{
+                "sha": _commit(key), "short": _commit(key)[:7],
+                "date": _utc(NOW - timedelta(hours=6 * place + 2)), "subject": subject,
+                "branches": branches, "main_line": main_line, "ci": ci,
+                "on_server": bool(ran_on), "ran_on": list(ran_on),
+                "can": {"everyone": everyone, "testers": testers}}
+                for place, (key, subject, branches, main_line, ci, everyone, testers, ran_on)
+                in enumerate(COMMITS)]}
+
+    def _refresh(self) -> None:
+        """The helper rewrites the catalog every few minutes; this keeps it from going stale in
+        a long browser run, except in the variant that wants it stale."""
+        if self.variant != "stale":
+            self.catalog["generated_at"] = self.catalog["mirror"]["fetched_at"] = _utc(
+                datetime.now(UTC))
+            self._store("catalog.json", self.catalog)
+
+    def snapshot(self, site_release: str) -> dict:
+        self._advance()
+        self._refresh()
+        return super().snapshot(site_release)
+
+    def request_switch(self, **kwargs: Any) -> str:
+        self._refresh()
+        return super().request_switch(**kwargs)
+
+    def _advance(self) -> None:
+        with self._worker:
+            requests = self.directory / "requests"
+            waiting = sorted(item for item in requests.glob("*.json")
+                             if not item.name.startswith("."))
+            if waiting:
+                request = json.loads(waiting[0].read_text(encoding="utf-8"))
+                waiting[0].unlink()  # the helper deletes what it has taken
+                self.job = {"request": request, "step": 0}
+                self._status(request, "queued")
+            elif self.job:
+                self._step(self.job)
+
+    def _commit_key(self, sha: str) -> str:
+        return next((entry[0] for entry in COMMITS if _commit(entry[0]) == sha), "")
+
+    def _status(self, request: dict, state: str, **extra: str | None) -> None:
+        channel = request["channel"]
+        self._store("status.json", {
+            "id": request["id"], "state": state, "channel": channel,
+            "from": self.catalog["channels"][channel]["sha"], "to": request["sha"],
+            "requested_by": request["requested_by"], "requested_at": request["requested_at"],
+            "updated_at": _utc(datetime.now(UTC)), "finished_at": None, "code": None,
+            "detail": "", **extra})
+
+    def _step(self, job: dict) -> None:
+        request = job["request"]
+        state = STEP_NAMES[job["step"]]
+        if self.hold == state:
+            return
+        end = SWITCH_ENDS.get(self._commit_key(request["sha"]))
+        if end and end[0] == "failed" and state == "building":
+            self._finish(request, "failed", end[1], end[2])
+        elif job["step"] + 1 < len(STEP_NAMES):
+            job["step"] += 1
+            self._status(request, STEP_NAMES[job["step"]])
+        elif end:
+            self._finish(request, end[0], end[1], end[2])
+        else:
+            self._finish(request, "done", None, "")
+
+    def _finish(self, request: dict, state: str, code: str | None, detail: str) -> None:
+        channel, now = request["channel"], _utc(datetime.now(UTC))
+        history = {"at": now, "channel": channel,
+                   "from": self.catalog["channels"][channel]["sha"], "to": request["sha"],
+                   "by": f"panel:{request['requested_by']}", "result": state}
+        self._status(request, state, finished_at=now, code=code, detail=detail)
+        if state == "done":
+            self.catalog["channels"][channel].update(sha=request["sha"], since=now)
+            for commit in self.catalog["commits"]:
+                if commit["sha"] == request["sha"] and channel not in commit["ran_on"]:
+                    commit["ran_on"].append(channel)
+        self._store("catalog.json", self.catalog)
+        past = json.loads((self.directory / "history.json").read_text(encoding="utf-8"))
+        self._store("history.json", [*past, history])
+        self.job = None
+
+
 def build_app(port: int, case: unittest.TestCase):
     rng = random.Random(1886)
     folder = tempfile.TemporaryDirectory()
@@ -270,6 +459,7 @@ def build_app(port: int, case: unittest.TestCase):
         meta.add_message(PSID, "customer" if i % 2 else "bot",
                          "სატესტო შეტყობინება " + "https://example.test/" + "long" * 40,
                          NOW + timedelta(seconds=i))
+    versions = FixtureVersions(Path(folder.name) / "release")
     features = Features()
     sample_facebook(features, rng)
     features.install(case)
@@ -287,11 +477,22 @@ def build_app(port: int, case: unittest.TestCase):
                           "meta": {"store": meta, "graph": FakeGraph(), "meta_settings": SETTINGS},
                           "meta_activity": {"store": FakeStore(), "graph": object(),
                                             "meta_settings": SETTINGS},
+                          "versions": {"store": versions},
                       })
     @app.get("/__dashboard_fixture")
     def fixture_info():
         return {"fixture": True, "sections": list(DEFAULT_SECTIONS), "live": [KEY, WEB],
                 "facebook": PSID}
+
+    @app.get("/__versions_fixture")
+    def versions_fixture(variant: str = "", hold: str = ""):
+        """A browser check's lever: a variant starts the folder over, a hold alone only moves
+        or releases the step the stand-in helper waits at."""
+        if variant:
+            versions.reset(variant, hold)
+        else:
+            versions.hold = hold
+        return {"variant": versions.variant, "hold": versions.hold}
 
     return app
 

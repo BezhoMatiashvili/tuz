@@ -20,7 +20,7 @@ fail() { echo "error: $*" >&2; exit 1; }
 
 running="$(systemctl list-units --plain --no-legend --state=active,activating \
     'tuz-site.service' 'tuz-meta-receiver.service' 'tuz-messenger.service' \
-    'tuz-parts-crawler.service' 'tuz-warehouse-sync.service' 'tuz-automotive-index.service' \
+    'tuz-messenger-testers.service' 'tuz-parts-crawler.service' 'tuz-warehouse-sync.service' 'tuz-automotive-index.service' \
     | awk '{ print $1 }' | tr '\n' ' ')"
 [[ -z "${running// /}" ]] || fail "stop the services first (tuz-services stop): $running"
 

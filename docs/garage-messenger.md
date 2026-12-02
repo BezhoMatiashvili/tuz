@@ -381,6 +381,10 @@ button is there only for chats marked as testers; a customer's chat cannot be cl
 3. **Confirm the shop facts** in the dashboard's Contact and brand: phone, address and hours.
    The bot and the fallback message quote them.
 
+## The testers' worker (server only)
+
+On the Droplet a second worker, `tuz-messenger-testers` (`python -m automotive.messenger_turns`), can run the Messenger code of another release beside the main worker. It answers only the chats marked as testers, with the same settings file, database and Meta account; the main worker leaves those chats to it while it holds the lane lock (`automotive/channels.py`) and answers them again within about 90 seconds after it stops. Which release it runs is `/opt/tuz/testers`, set from the dashboard's Versions page or by hand ([garage-site.md](garage-site.md#versions-and-release-channels)). It writes only to `/var/lib/tuz/data/messenger-testers`. It is never started on the laptop.
+
 ## Switches and limits
 
 Everything below is on Dashboard → Facebook → Status & switches, except the per-chat

@@ -30,6 +30,9 @@ ProtectSystem=strict
 ProtectHome=yes
 # /opt/tuz/current/data points here. The chat logs and the caches are all the site writes.
 ReadWritePaths=/var/lib/tuz/data
+# The dashboard's switch requests: one small file per request, picked up by tuz-release-switch.
+# The leading "-" keeps the site starting where the folder is not installed yet.
+ReadWritePaths=-/var/lib/tuz-release/requests
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

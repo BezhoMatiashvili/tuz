@@ -1,0 +1,18 @@
+# Carries out the switch requests the dashboard dropped: tuz-release checks each one itself, builds
+# and tries the release beside the live services, swaps the channel's link, restarts its units and
+# goes back if they do not come up (docs/garage-site.md). Started by tuz-release-switch.path.
+# Root: it builds releases, restarts services and swaps links under /opt/tuz.
+[Unit]
+Description=tuz: switch a release channel as asked on the dashboard
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tuz-release switch
+# Waiting for another release change (10 min), building, trying the release, the Messenger worker
+# finishing its replies (up to 90 s) and the checks afterwards.
+TimeoutStartSec=45min
+UMask=0022
+PrivateTmp=yes
+ProtectHome=yes

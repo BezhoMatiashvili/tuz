@@ -48,6 +48,8 @@ export function mountView(root, ctx) {
           ctx.isAdmin && row('chat', t('nav.prompts'), { href: '/admin/prompts', dataset: { link: '' } }),
           ctx.isAdmin && row('users', t('nav.users'), { href: '/admin/users', dataset: { link: '' } }),
           ctx.isAdmin && row('audit', t('audit.title'), { href: '/admin/audit', dataset: { link: '' } }),
+          ctx.isAdmin && row('branch', t('nav.versions'),
+            { href: '/admin/versions', dataset: { link: '' } }),
           row('account', t('nav.account'), { href: '/admin/account', dataset: { link: '' } }),
           row('external', t('nav.view_site'),
             { href: '/', target: '_blank', rel: 'noopener noreferrer' }, null))),

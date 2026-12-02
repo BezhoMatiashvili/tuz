@@ -15,6 +15,8 @@
 9. დასრულებულია authenticated external penetration test და [ASVS evidence matrix](asvs-l2-evidence.md).
 10. თუ საჯარო საიტი ([garage-site.md](garage-site.md)) განთავსდება: penetration test მოიცავს `/login`, `/admin`, `/api/site`, `/api/auth` და `/api/admin` ზედაპირს; აპლიკაცია მუშაობს HTTPS reverse proxy-ის უკან, sync worker-ისგან განცალკევებულ host-ზე, ცალკე `garage_site` და `automotive_runtime` login-ებით. თუ Meta-ს webhook-ების მიმღებიც ([garage-messenger.md](garage-messenger.md)) production-ში განთავსდება, penetration test მის საჯარო მისამართებსაც მოიცავს: `/meta/webhook`, `/privacy`, `/privacy/en`, `/data-deletion` და `/data-deletion/en`. მფლობელმა 2026 წლის 11 ნოემბერს ამ მოთხოვნიდან გამონაკლისი დაუშვა მხოლოდ ლეპტოპზე, ngrok-ის უკან მომუშავე მიმღებისთვის; production-ზე ეს გამონაკლისი არ ვრცელდება.
 
+**გამონაკლისი (2026 წლის 2 დეკემბერი):** მფლობელმა დაამტკიცა ადმინის „ვერსიების“ გვერდი, საიდანაც ადმინს პაროლით შეუძლია production-ის არხის (ყველასთვის ან ტესტერებისთვის) სხვა კომიტზე გადართვა ([garage-site.md](garage-site.md#versions-and-release-channels)). ეს გზა, ისევე როგორც SSH deploy, გვერდს უვლის მოთხოვნებს 7 (GitHub-ის `production` დადასტურება) და 9 (penetration test ამ ახალ ზედაპირზე). კომპენსაცია: გადართვა მხოლოდ ადმინის პაროლით და CSRF-ით მოითხოვება; root სერვისი ყველაფერს თავიდან ამოწმებს (main-ის ხაზი, მწვანე CI, ბაზის ცვლილებების არარსებობა), ახალ ვერსიას გაშვებამდე ცალკე გამოსცდის და ჩავარდნისას ავტომატურად აბრუნებს წინას. ბაზის ცვლილების მქონე ვერსია პანელიდან არ ირთვება.
+
 თუ რომელიმე პუნქტი დაუდასტურებელია, production deployment უნდა შეჩერდეს.
 
 ## 1. Database roles და migrations

@@ -340,6 +340,64 @@ The benches and evaluations always measure the code's prompts: their scores do n
 prompt edited here. Try an edit on a few chats (test mode on Messenger, or the website chat)
 before leaving it on.
 
+## Versions and release channels
+
+Dashboard > More > Versions (`/admin/versions`, admins only) shows which commit runs for everyone and
+which for the testers, the recent commits with their CI result and the branches' tips, and lets an
+admin switch a channel to another commit. Two channels share one database:
+
+- **everyone**: `/opt/tuz/current`, that is the site and dashboard, the webhook receiver and the
+  Messenger worker (`tuz-site`, `tuz-meta-receiver`, `tuz-messenger`).
+- **testers**: `/opt/tuz/testers`, a second Messenger worker (`tuz-messenger-testers`,
+  `automotive/messenger_turns.py`) that answers only the chats marked as testers. It takes the
+  other lane lock of `automotive/channels.py`, so the main worker leaves those chats to it while
+  it runs and answers them again within about 90 seconds when it stops. There is no second site.
+
+**How a switch goes.** The page asks for the admin's password, writes one small request file
+(`/var/lib/tuz-release/requests/<id>.json`, the only place the site writes) and records
+`release.switch_requested` in the audit log first. A root path unit starts `tuz-release switch`
+(`ops/digitalocean/server/tuz_release.py`, installed as `/usr/local/sbin/tuz-release`), which
+takes nothing the site said for granted: it checks the file, then the commit (see below), builds the
+release from its own mirror of the public repository if the server does not have it (as the
+`tuz-build` account, in a sandbox), tries it beside the live services (`tuz-check-worker`, and for
+everyone the release's own site on loopback port 8799 with temporary caches), swaps the link,
+restarts the channel's units and waits until they report the release (journal line
+`messenger_worker_release`, the lane lock, the site's `/api/v1/operator/release`, the receiver's
+`/healthz`). If they do not come up, the old release comes back and the page says so.
+The whole thing takes two to four minutes; the Messenger worker finishes its running replies first.
+
+**What may be switched to.** Everyone: a commit on `main`'s first-parent line whose tree already has
+`automotive/site_versions.py` (so the page itself can never disappear), with both CI checks
+(`quality-and-security`, `codeql`) green. Testers: any commit of a branch of the repository
+(CI is shown, not required) whose tree has `automotive/messenger_turns.py`. For both, every file
+under `migrations/` and `ops/sql/` must equal the one in the release running for everyone, and
+the two channels' `PROTOCOL` (`channels.py`) must agree while both workers run. A commit that
+needs a database change is deployed with `ops/digitalocean/deploy` (it migrates and takes the same
+lock); the page says "needs a deploy over SSH". Going back to a release older than this page is
+also SSH only.
+
+**State files** in `/var/lib/tuz-release` (root writes, the site reads): `catalog.json` (refreshed
+every two minutes by `tuz-release-status.timer`), `status.json` (the running or last switch),
+`history.json`. CI results come from GitHub's public check-runs API without a token, cached, with a
+budget of 40 calls an hour; when they cannot be read the commit is shown with "CI unknown" and is
+not offered to everyone. `tuz-release prepare <sha> --channel everyone --scratch` builds a release
+into `/opt/tuz/preflight`, tries it and removes it, without touching anything live.
+
+**Install and turn on** (each step is the owner's decision):
+
+1. `ops/digitalocean/install-channels` puts the helper, the units and the folders on the server and
+   starts only the status timer. Deploys never update `/usr/local/sbin` or the units, so this is
+   needed whenever `ops/digitalocean/server` changes.
+2. `systemctl enable --now tuz-release-switch.path` turns on switching from the page.
+3. `ln -sfn "$(readlink -f /opt/tuz/current)" /opt/tuz/testers` and `tuz-services start testers`
+   start the testers' worker on the release now running for everyone.
+
+**If something goes wrong.** `journalctl -u tuz-release-switch -u tuz-release-status`; the last
+result is in `status.json`. To stop switching from the page: `systemctl disable --now
+tuz-release-switch.path`. To go back by hand: `tuz-activate-release <sha> </dev/null` (everyone) or
+`ln -sfn /opt/tuz/releases/<sha> /opt/tuz/testers && systemctl restart tuz-messenger-testers`. To
+stop the testers' worker: `tuz-services stop testers`.
+
 ## Security model
 
 - **Database:** private schema `garage` (migration 0012) with row-level security. The
@@ -460,6 +518,7 @@ before leaving it on.
 | `AUTOMOTIVE_SITE_CHAT_DAILY_TURNS` | public chat turns per UTC day, default 300 |
 | `AUTOMOTIVE_SITE_VIN_DAILY_DECODES` | public VIN decodes per UTC day, default 200 |
 | `AUTOMOTIVE_SITE_CHAT_LOG_PATH`, `AUTOMOTIVE_SITE_CHAT_LOG_RETENTION_DAYS` | public chat log file and retention (30) |
+| `AUTOMOTIVE_RELEASE_DIR` | where the release helper keeps its state files for the Versions page; default `/var/lib/tuz-release`. Missing: the page says it is not available |
 
 ## Before it is reachable from the internet
 

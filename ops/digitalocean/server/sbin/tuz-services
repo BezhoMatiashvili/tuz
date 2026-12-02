@@ -5,6 +5,8 @@
 #   tuz-services start web            # site and dashboard + Meta webhook receiver
 #   tuz-services start bot            # Messenger worker. NEVER while the laptop's worker
 #                                     # runs: two workers answer every customer twice.
+#   tuz-services start testers        # the testers' Messenger worker (only the chats marked as
+#                                     # testers; needs the /opt/tuz/testers link)
 #   tuz-services start jobs           # warehouse sync (09:00, 21:00) and hourly index
 #   tuz-services start crawler        # parts catalogue crawler
 #   tuz-services stop [group...]      # no group: everything
@@ -16,14 +18,15 @@ set -euo pipefail
 declare -A units=(
     [web]="tuz-site.service tuz-meta-receiver.service"
     [bot]="tuz-messenger.service"
+    [testers]="tuz-messenger-testers.service"
     [jobs]="tuz-warehouse-sync.timer tuz-automotive-index.timer"
     [crawler]="tuz-parts-crawler.service"
 )
-order=(web bot jobs crawler)
+order=(web bot testers jobs crawler)
 # Stopping "jobs" also stops a run in flight, not only its timer.
 jobs_in_flight="tuz-warehouse-sync.service tuz-automotive-index.service"
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 action="${1:-status}"
 shift || true
 for group in "$@"; do
@@ -35,6 +38,8 @@ case "$action" in
         [[ $# -gt 0 ]] || { echo "error: name the group(s) to start" >&2; usage; }
         [[ -e /opt/tuz/current ]] || { echo "error: no release yet: run deploy first" >&2; exit 1; }
         for group in "$@"; do
+            [[ "$group" != testers || -e /opt/tuz/testers ]] \
+                || { echo "error: no testers release yet: point /opt/tuz/testers at one" >&2; exit 1; }
             # shellcheck disable=SC2086
             systemctl enable --now ${units[$group]}
         done

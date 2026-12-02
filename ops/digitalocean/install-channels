@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Installs the release-channel tooling on the Droplet (docs/garage-site.md, "Versions"): the
+# tuz-release helper, its units, the build account and the folders. Deploys do not update
+# /usr/local/sbin or the systemd units, so this is how a change under ops/digitalocean/server
+# reaches the server. Nothing restarts: it starts the status timer only. Safe to run again.
+#
+#   ops/digitalocean/install-channels             # the commit HEAD points at
+#   ops/digitalocean/install-channels <commit>
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=ops/digitalocean/settings.sh
+. "$here/settings.sh"
+tuz_log_to_file install-channels
+root="$(tuz_repo_root)"
+cd "$root"
+
+name="$(git rev-parse --verify "${1:-HEAD}^{commit}")"
+echo "channel tooling from $name: $(git log -1 --format=%s "$name")"
+# LF endings whatever the laptop's git setting is: these are shell scripts and unit files.
+# shellcheck disable=SC2016  # the remote shell expands $dir, not this one
+git -c core.autocrlf=false archive --format=tar "$name" -- ops/digitalocean/server \
+    | tuz_ssh 'dir="$(mktemp -d /run/tuz-channels.XXXXXX)" && trap "rm -rf $dir" EXIT \
+        && tar -x -C "$dir" --no-same-owner --no-same-permissions \
+        && bash "$dir/ops/digitalocean/server/sbin/tuz-install-channels" \
+            "$dir/ops/digitalocean/server"'

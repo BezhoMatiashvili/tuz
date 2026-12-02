@@ -40,4 +40,4 @@ echo "installed: $(printf '%s ' "${!reader[@]}" | tr ' ' '\n' | sort | tr '\n' '
 
 # Running services pick the new settings up; stopped ones stay stopped.
 systemctl try-restart tuz-site.service tuz-meta-receiver.service tuz-messenger.service \
-    tuz-parts-crawler.service
+    tuz-messenger-testers.service tuz-parts-crawler.service

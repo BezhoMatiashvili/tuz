@@ -38,7 +38,7 @@ for path in "${wanted[@]}"; do
 done
 
 busy="$(tuz_ssh "systemctl is-active tuz-site.service tuz-messenger.service \
-    tuz-parts-crawler.service 2>/dev/null | grep -c '^active' || true")"
+    tuz-messenger-testers.service tuz-parts-crawler.service 2>/dev/null | grep -c '^active' || true")"
 [[ "$busy" == 0 ]] || tuz_die "services are running on the server: run 'tuz-services stop' \
 there first, so no SQLite file is replaced under a running process"
 # A -wal or -shm file a rehearsal run left on the server must not be paired with a newly

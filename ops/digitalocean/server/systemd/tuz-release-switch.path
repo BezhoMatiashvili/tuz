@@ -1,0 +1,12 @@
+# Starts tuz-release-switch when the dashboard drops a switch request (one small file in
+# /var/lib/tuz-release/requests, written by the site). Not enabled by the installer: the owner
+# turns it on with `systemctl enable --now tuz-release-switch.path` (docs/garage-site.md).
+[Unit]
+Description=tuz: a release switch was asked for on the dashboard
+
+[Path]
+PathExistsGlob=/var/lib/tuz-release/requests/*.json
+Unit=tuz-release-switch.service
+
+[Install]
+WantedBy=multi-user.target

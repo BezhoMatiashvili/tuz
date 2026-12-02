@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Runs ON THE SERVER as root; ops/digitalocean/install-channels pipes the server folder in, and
+# bootstrap calls it too. Installs the release-channel tooling (docs/garage-site.md, "Versions"):
+# the tuz-release helper, the units, the build account and the folders. Safe to run again.
+#
+#   tuz-install-channels <the ops/digitalocean/server folder>
+#
+# It starts the status timer and nothing else. The switch path unit and the testers' worker are
+# turned on by hand when the owner says so:
+#   systemctl enable --now tuz-release-switch.path
+#   ln -sfn "$(readlink -f /opt/tuz/current)" /opt/tuz/testers && tuz-services start testers
+set -euo pipefail
+here="${1:?usage: tuz-install-channels <ops/digitalocean/server folder>}"
+[[ -f "$here/tuz_release.py" && -d "$here/sbin" && -d "$here/systemd" ]] \
+    || { echo "error: $here is not the ops/digitalocean/server folder" >&2; exit 1; }
+
+command -v git >/dev/null || apt-get install -y -qq git
+# Builds a release as this account, in a sandbox that writes only that release and its cache.
+id tuz-build >/dev/null 2>&1 || useradd --system --no-create-home \
+    --home-dir /nonexistent --shell /usr/sbin/nologin tuz-build
+
+install -d -m 0755 /var/lib/tuz-release /opt/tuz/preflight
+# The only place the site writes: one small file per switch request, readable by root.
+install -d -m 0700 -o tuz-site -g tuz-site /var/lib/tuz-release/requests
+install -d -m 0750 -o tuz-build -g tuz-build /var/cache/tuz-uv-build
+install -d -m 0700 -o tuz-messenger -g tuz-messenger /var/lib/tuz/data/messenger-testers
+
+install -m 0755 "$here"/sbin/* /usr/local/sbin/
+install -m 0755 "$here/tuz_release.py" /usr/local/sbin/tuz-release
+install -m 0644 "$here"/systemd/* /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now tuz-release-status.timer
+echo "installed. First pass: tuz-release status   (then read /var/lib/tuz-release/catalog.json)"

@@ -4719,6 +4719,196 @@ textarea {
   font-size: 19px;
 }
 
+/* -- versions ---------------------------------------------------------------------------- */
+
+/* Two channels in the band: they share its width instead of leaving half of it empty. */
+.band--pair .band__figures {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.chip--good {
+  background: var(--good-soft);
+}
+
+.chip--info {
+  background: var(--info-soft);
+}
+
+.vers__card {
+  align-content: start;
+}
+
+.vers__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.vers__head .card__title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A short commit id, then what the commit did (English text from the repository), running on
+   as one line of text that wraps. */
+.vers__commit {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.vers__sha {
+  margin-right: 8px;
+  font-weight: 700;
+}
+
+.vers__progress {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.vers__move {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+}
+
+.vers__steps {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vers__step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.vers__step--done {
+  color: var(--text-2);
+}
+
+.vers__step--current {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.vers__step--failed {
+  color: var(--error-text);
+  font-weight: 700;
+}
+
+/* The one step that is happening now breathes: opacity only, and not at all under reduced motion. */
+.vers__step--current .status-icon {
+  animation: skel-pulse 1.4s ease-in-out infinite;
+}
+
+.vers__progress .notice {
+  margin-bottom: 0;
+}
+
+.vers__detail {
+  overflow-wrap: anywhere;
+}
+
+.vers__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.vers__info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.vers__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* A branch name has no spaces to break at: it may break anywhere instead of widening the row. */
+.vers__chips .chip {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.vers__reasons {
+  display: grid;
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.vers__why {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.vers__why .icon {
+  margin-top: 1px;
+  color: var(--text-3);
+}
+
+.vers__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vers__buttons .btn {
+  flex: 1 1 140px;
+}
+
+.vers__problem:empty {
+  display: none;
+}
+
+.dialog__list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+@container dashboard (min-width: 720px) {
+  .vers__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 20px;
+  }
+
+  .vers__buttons {
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+  }
+
+  .vers__buttons .btn {
+    flex: none;
+  }
+}
+
 /* -- reduced motion ---------------------------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,19 @@
+# Refreshes what the dashboard's Versions page shows (docs/garage-site.md): the mirror of the
+# repository, the CI results and what each release channel runs. Run by tuz-release-status.timer.
+# Root, because it reads the Docker-run database for the worker locks and writes /opt/tuz/repo.git;
+# it changes nothing a customer can see.
+[Unit]
+Description=tuz: refresh the release catalogue for the dashboard
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tuz-release status
+TimeoutStartSec=10min
+Nice=10
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full

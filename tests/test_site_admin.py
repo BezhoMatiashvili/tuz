@@ -90,6 +90,9 @@ class RoleTests(AdminCase):
             ("GET", "/api/admin/audit", None),
             ("GET", "/api/admin/reports/sales", None),
             ("GET", "/api/admin/reports/chat", None),
+            ("GET", "/api/admin/versions", None),
+            ("POST", "/api/admin/versions/switch", {"channel": "testers", "sha": "0" * 40,
+                                                    "password": PASSWORD}),
             # Last: for an admin this one ends the admin's own session.
             ("POST", f"/api/admin/users/{self.boss['user_id']}/sessions/revoke", None),
         ]

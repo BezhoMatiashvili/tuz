@@ -315,6 +315,26 @@ async function interactions(fixture, width) {
     await page.keyboard.press('Escape');
     done('user dialog opens and closes');
 
+    // A switch asks for the password again: a wrong one is an answer shown in the dialog
+    // (401 INVALID_CREDENTIALS), not an ended session. Nothing is switched.
+    await go('/admin/versions');
+    await page.locator('.vers__row button:not([disabled])').first().click();
+    const switching = page.getByRole('dialog');
+    await switching.waitFor();
+    await layout(page, `versions dialog/${width}`, viewport);
+    await switching.locator('input[autocomplete="current-password"]').fill('not-the-password');
+    page.expectError = true;
+    const wrong = page.waitForResponse((r) => r.request().method() === 'POST'
+      && new URL(r.url()).pathname === '/api/admin/versions/switch');
+    await switching.locator('button[type="submit"]').click();
+    const wrongStatus = (await wrong).status();
+    await switching.locator('[aria-invalid="true"]').waitFor();
+    page.expectError = false;
+    done('versions wrong password stays in the dialog', wrongStatus === 401 && await switching.isVisible());
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+    done('versions dialog closes');
+
     await go('/admin/account');
     await page.getByRole('button', { name: 'Change password', exact: true }).click();
     done('password required validation', await page.locator('[aria-invalid="true"]').count() > 0);
@@ -379,7 +399,7 @@ try {
     '/admin/content/gallery', '/admin/offers/services', '/admin/offers/bundles',
     '/admin/offers/discounts', '/admin/offers/bundles/new', '/admin/offers/discounts/new',
     ...['status', 'connect', 'chats', 'comments', 'page', 'ads'].map((tab) => `/admin/facebook/${tab}`),
-    `/admin/facebook/chats/${fixture.facebook}`, '/admin/users', '/admin/audit'];
+    `/admin/facebook/chats/${fixture.facebook}`, '/admin/users', '/admin/audit', '/admin/versions'];
   const sizes = QUICK ? [[375, 812], [1920, 1080]]
     : [[320, 568], [375, 812], [390, 844], [768, 1024], [1023, 768], [1024, 768],
       [1440, 900], [1920, 1080], [844, 390]];

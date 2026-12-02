@@ -5,24 +5,40 @@
 # it imports the worker, reads the bot's reading tables, writes to the worker's data folder
 # and signs in to both databases. It does NOT start the worker: nothing is fetched from or
 # sent to Meta, and no customer is answered.
+#
+#   tuz-check-worker [release-folder [everyone|testers]]
+#
+# With no argument it checks /opt/tuz/current. tuz-release calls it for a release it is about to
+# switch to; for the testers' channel it also imports the testers' worker and writes to the
+# testers' data folder.
 set -euo pipefail
-[[ -e /opt/tuz/current ]] || { echo "error: no release yet: run deploy first" >&2; exit 1; }
+release="${1:-/opt/tuz/current}"
+channel="${2:-everyone}"
+[[ -d "$release" ]] || { echo "error: no release at $release: run deploy first" >&2; exit 1; }
+data=/var/lib/tuz/data/messenger
+extra=()
+if [[ "$channel" == testers ]]; then
+    data=/var/lib/tuz/data/messenger-testers
+    extra=(-E TUZ_CHANNEL=testers -E "MESSENGER_DATA_DIR=$data")
+fi
 
 systemd-run --quiet --wait --collect --pipe \
     -p User=tuz-messenger -p Group=tuz-messenger -p SupplementaryGroups=tuz-data \
-    -p EnvironmentFile=/etc/tuz/messenger.env -p WorkingDirectory=/opt/tuz/current \
+    -p EnvironmentFile=/etc/tuz/messenger.env -p "WorkingDirectory=$release" "${extra[@]}" \
     -p UMask=0077 -p NoNewPrivileges=yes -p PrivateTmp=yes -p PrivateDevices=yes \
     -p ProtectSystem=strict -p ProtectHome=yes \
-    -p ReadWritePaths=/var/lib/tuz/data/messenger \
+    -p "ReadWritePaths=$data" \
     -p ProtectProc=invisible -p ProcSubset=pid \
     -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
     -p SystemCallFilter=@system-service -p SystemCallErrorNumber=EPERM \
-    /opt/tuz/current/.venv/bin/python -c '
+    "$release/.venv/bin/python" -c '
 import json, os, pathlib, threading
 
 import psycopg
 
 import automotive.messenger_worker  # noqa: F401  (the import is the check)
+if os.environ.get("TUZ_CHANNEL") == "testers":
+    import automotive.messenger_turns  # noqa: F401
 from automotive.config import Settings
 from automotive.meta_config import MetaSettings
 

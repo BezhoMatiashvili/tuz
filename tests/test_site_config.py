@@ -39,6 +39,7 @@ class SiteSettingsTests(unittest.TestCase):
             "allowed_origins": ("http://localhost:8767", "http://127.0.0.1:8767"),
             "site_database_url": "",
             "site_chat_log_path": "data/chat_logs/site_chat_log.sqlite3",
+            "release_state_dir": "/var/lib/tuz-release",
             "site_chat_daily_turns": 300, "site_vin_daily_decodes": 200,
             "site_chat_log_retention_days": 30})
 
@@ -163,6 +164,14 @@ class SiteSettingsTests(unittest.TestCase):
                          (SITE, ""))
 
 
+    def test_the_release_folder_is_read_as_given_and_an_empty_value_means_the_default(self):
+        for value, expected in (("/srv/releases", "/srv/releases"), (" /srv/x ", "/srv/x"),
+                                ("", "/var/lib/tuz-release"), ("  ", "/var/lib/tuz-release")):
+            with self.subTest(value=value):
+                settings = site_settings(AUTOMOTIVE_RELEASE_DIR=value)
+                self.assertEqual(settings["release_state_dir"], expected)
+
+
 class FromEnvTests(unittest.TestCase):
     def test_from_env_turns_the_staff_login_on_and_direct_construction_leaves_it_off(self):
         self.assertIs(Settings().staff_auth, False)  # injected-settings tests keep working
@@ -171,6 +180,7 @@ class FromEnvTests(unittest.TestCase):
         self.assertEqual((settings.public_origins, settings.trusted_proxies,
                           settings.site_database_url), ((), (), ""))
         self.assertEqual(settings.allowed_hosts, ("localhost", "127.0.0.1"))
+        self.assertEqual(settings.release_state_dir, Settings().release_state_dir)
 
     def test_site_settings_reach_the_settings_object(self):
         settings = from_env(
@@ -178,7 +188,7 @@ class FromEnvTests(unittest.TestCase):
             AUTOMOTIVE_SITE_DATABASE_URL=SITE, AUTOMOTIVE_DATABASE_URL=RUNTIME,
             AUTOMOTIVE_SITE_CHAT_DAILY_TURNS="50", AUTOMOTIVE_SITE_VIN_DAILY_DECODES="20",
             AUTOMOTIVE_SITE_CHAT_LOG_PATH="/var/lib/garage/site_chat.sqlite3",
-            AUTOMOTIVE_SITE_CHAT_LOG_RETENTION_DAYS="14")
+            AUTOMOTIVE_SITE_CHAT_LOG_RETENTION_DAYS="14", AUTOMOTIVE_RELEASE_DIR="/srv/releases")
         self.assertEqual((settings.public_origins, settings.trusted_proxies), ((ORIGIN,),
                                                                               ("127.0.0.1",)))
         self.assertEqual(settings.allowed_hosts, ("localhost", "127.0.0.1", "garage.example.ge"))
@@ -187,6 +197,7 @@ class FromEnvTests(unittest.TestCase):
                           settings.site_vin_daily_decodes, settings.site_chat_log_path,
                           settings.site_chat_log_retention_days),
                          (SITE, 50, 20, "/var/lib/garage/site_chat.sqlite3", 14))
+        self.assertEqual(settings.release_state_dir, "/srv/releases")
         self.assertNotIn("site-fixture", repr(settings))
         check_serving(settings)  # public host with the staff login on: allowed to start
 

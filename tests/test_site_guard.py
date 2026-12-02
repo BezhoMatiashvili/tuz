@@ -36,6 +36,7 @@ from automotive.site_guard import (
     SiteGuard,
     TokenBuckets,
     _aliased,
+    admission,
     rule_for,
 )
 from automotive.site_pages import Assets
@@ -533,7 +534,8 @@ async def _stream(total: int, piece: int = 1024):
 
 class RuleTests(unittest.TestCase):
     def test_dashboard_api_always_needs_session_origin_and_csrf(self):
-        for path in ("/api/admin/overview", "/api/admin/users/3/password", "/api/admin/media"):
+        for path in ("/api/admin/overview", "/api/admin/users/3/password", "/api/admin/media",
+                     "/api/admin/versions", "/api/admin/versions/switch"):
             for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
                 for staff_auth in (True, False):
                     rule = rule_for(path, method, staff_auth)
@@ -543,6 +545,18 @@ class RuleTests(unittest.TestCase):
         self.assertGreaterEqual(rule_for("/api/admin/media", "POST", True).body_cap,
                                 site_media.MAX_BYTES)
         self.assertLess(rule_for("/api/admin/content/hero", "PUT", True).body_cap, 1_000_000)
+
+    def test_a_release_switch_is_a_password_check_with_its_own_bucket_and_a_small_body(self):
+        switch = rule_for("/api/admin/versions/switch", "POST", True)
+        self.assertEqual((switch.category, switch.body_cap), ("step_up", 4_096))
+        # The page's own read, and every other dashboard route, stay in the admin bucket.
+        for path in ("/api/admin/versions", "/api/admin/versions/other", "/api/admin/users"):
+            self.assertEqual(rule_for(path, "GET", True).category, "admin", path)
+        # A guessing surface like sign-in: tight, and not multiplied by changing the /64.
+        self.assertLessEqual(LIMITS["step_up"][0], 5)
+        self.assertLessEqual(LIMITS["step_up"][1], LIMITS["login"][1])
+        self.assertEqual(len(admission("step_up", "2001:db8:1:2::7")), 2)
+        self.assertEqual(len(admission("step_up", "203.0.113.7")), 1)
 
     def test_sign_in_needs_an_origin_and_the_other_auth_routes_also_csrf(self):
         login = rule_for("/api/auth/login", "POST", True)

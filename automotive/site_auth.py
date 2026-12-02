@@ -8,6 +8,7 @@ server-side signing secret to manage or leak.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -16,6 +17,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict, deque
+from collections.abc import Iterator
 from threading import BoundedSemaphore, Lock
 from typing import Any
 
@@ -378,29 +380,47 @@ class SiteAuth:
         except (psycopg.Error, SiteDatabaseNotConfigured):
             LOGGER.warning("site_logout_not_persisted")
 
+    @contextlib.contextmanager
+    def _confirmed(self, user: dict, password: str, address: str) -> Iterator[None]:
+        """Hold a sign-in slot once ``password`` is the signed-in user's own: the throttle,
+        the queue and the failure bookkeeping change_password and confirm_password share."""
+        if self.throttle.blocked(user["username"], address):
+            raise AuthError("TOO_MANY_ATTEMPTS", 429)
+        if not _SIGNING_IN.acquire(blocking=False):  # the same queue as sign-in
+            raise AuthError("SITE_AUTH_BUSY", 503)
+        try:
+            row = self.repository.user_with_hash(user["user_id"])
+            if not row or not verify_password(password, row["password_hash"]):
+                self.throttle.failed(user["username"], address)
+                raise AuthError("INVALID_CREDENTIALS", 401)
+            yield
+        except (psycopg.Error, SiteDatabaseNotConfigured):
+            raise AuthError("SITE_AUTH_UNAVAILABLE", 503) from None
+        finally:
+            _SIGNING_IN.release()
+
+    def confirm_password(self, user: dict, password: str, address: str) -> None:
+        """Step-up check before a sensitive action: the signed-in user types the password
+        again. Throttled like change_password; a wrong one is audited like a failed sign-in."""
+        try:
+            with self._confirmed(user, password, address):
+                return
+        except AuthError as error:
+            if error.code == "INVALID_CREDENTIALS" and self._audit_failure(address):
+                self._audit(user, "auth.step_up_failed", user["username"], address)
+            raise
+
     def change_password(self, user: dict, token: str, current: str, new: str,
                         address: str) -> str:
         """Verify the current password, store the new one and rotate the session."""
         problem = password_problem(new, user["username"])
         if problem:
             raise AuthError(problem, 422)
-        if self.throttle.blocked(user["username"], address):
-            raise AuthError("TOO_MANY_ATTEMPTS", 429)
-        if not _SIGNING_IN.acquire(blocking=False):  # two hashes: the same queue as sign-in
-            raise AuthError("SITE_AUTH_BUSY", 503)
-        try:
-            row = self.repository.user_with_hash(user["user_id"])
-            if not row or not verify_password(current, row["password_hash"]):
-                self.throttle.failed(user["username"], address)
-                raise AuthError("INVALID_CREDENTIALS", 401)
+        with self._confirmed(user, current, address):  # two hashes under one slot
             self.repository.set_password(user["user_id"], hash_password(new))
             fresh = new_token()
             self.repository.create_session(token_digest(fresh), user["user_id"],
                                            SESSION_LIFETIME)
-        except (psycopg.Error, SiteDatabaseNotConfigured):
-            raise AuthError("SITE_AUTH_UNAVAILABLE", 503) from None
-        finally:
-            _SIGNING_IN.release()
         self.forget(user_id=user["user_id"])
         self._remember(token_digest(fresh), public_user(user))
         self._audit(user, "auth.password_changed", "", address)

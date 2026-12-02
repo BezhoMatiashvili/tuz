@@ -791,6 +791,101 @@ class SiteAuthTests(unittest.TestCase):
                                token, PASSWORD, NEW_PASSWORD, ADDRESS)
         self.assertNotIn("private-fixture", str(refused))
 
+    def test_change_password_keeps_writing_no_failure_row(self):
+        token, user = self.auth.login("boss", PASSWORD, ADDRESS)
+        self.refused("INVALID_CREDENTIALS", 401, self.auth.change_password, user, token,
+                     "wrong-password-1", NEW_PASSWORD, ADDRESS)
+        self.assertEqual([row["action"] for row in self.accounts.audits], ["auth.login"])
+
+    def test_confirm_password_accepts_the_users_own_password_and_changes_nothing(self):
+        token, user = self.auth.login("boss", PASSWORD, ADDRESS)
+        before = (dict(self.accounts.users["boss"]), dict(self.accounts.sessions),
+                  list(self.accounts.audits))
+        self.accounts.calls.clear()
+        hashes = self.hashes.calls
+        self.assertIsNone(self.auth.confirm_password(user, PASSWORD, ADDRESS))
+        self.assertEqual(self.accounts.names(), ["user_with_hash"])
+        self.assertEqual(self.hashes.calls, hashes + 1)  # one hash, nothing else
+        self.assertEqual((self.accounts.users["boss"], self.accounts.sessions,
+                          self.accounts.audits), before)
+        self.assertIsNotNone(self.auth.resolve(token))  # the session is not rotated
+
+    def test_confirm_password_refuses_a_wrong_password_and_audits_it_like_a_sign_in(self):
+        _, user = self.auth.login("boss", PASSWORD, ADDRESS)
+        self.refused("INVALID_CREDENTIALS", 401, self.auth.confirm_password, user,
+                     "wrong-password-1", ADDRESS)
+        self.assertEqual(self.accounts.audits[-1], {
+            "actor": "boss", "action": "auth.step_up_failed", "target": "boss",
+            "client_ip": ADDRESS})
+        self.assertNotIn("wrong-password-1", str(self.accounts.audits))
+        # Rationed as failed sign-ins are: one row per address a minute, the rest counted.
+        rows = len(self.accounts.audits)
+        self.refused("INVALID_CREDENTIALS", 401, self.auth.confirm_password, user,
+                     "wrong-password-1", ADDRESS)
+        self.assertEqual(len(self.accounts.audits), rows)
+        # A stranger never gets in by the account name alone: a deleted account fails alike.
+        gone = {**user, "user_id": 999}
+        self.refused("INVALID_CREDENTIALS", 401, self.auth.confirm_password, gone,
+                     PASSWORD, "198.51.100.9")
+
+    def test_confirm_password_shares_change_passwords_throttle(self):
+        token, user = self.auth.login("boss", PASSWORD, ADDRESS)
+        for _ in range(5):
+            self.refused("INVALID_CREDENTIALS", 401, self.auth.confirm_password, user,
+                         "wrong-password-1", ADDRESS)
+        calls, hashes = len(self.accounts.calls), self.hashes.calls
+        self.refused("TOO_MANY_ATTEMPTS", 429, self.auth.confirm_password, user, PASSWORD,
+                     ADDRESS)
+        self.refused("TOO_MANY_ATTEMPTS", 429, self.auth.change_password, user, token,
+                     PASSWORD, NEW_PASSWORD, ADDRESS)
+        self.assertEqual((len(self.accounts.calls), self.hashes.calls), (calls, hashes))
+        # Never a lockout: another address is served, and so is this one after a wait.
+        self.assertIsNone(self.auth.confirm_password(user, PASSWORD, "198.51.100.9"))
+        self.clock.advance(30.1)
+        self.assertIsNone(self.auth.confirm_password(user, PASSWORD, ADDRESS))
+
+    def test_confirm_password_is_turned_away_when_the_sign_in_queue_is_full(self):
+        _, user = self.auth.login("boss", PASSWORD, ADDRESS)
+        slots = 0
+        while site_auth._SIGNING_IN.acquire(blocking=False):
+            slots += 1
+        try:
+            calls, hashes = len(self.accounts.calls), self.hashes.calls
+            self.refused("SITE_AUTH_BUSY", 503, self.auth.confirm_password, user, PASSWORD,
+                         ADDRESS)
+            self.assertEqual((len(self.accounts.calls), self.hashes.calls), (calls, hashes))
+        finally:
+            for _ in range(slots):
+                site_auth._SIGNING_IN.release()
+        # A failed, a broken and a successful check each hand their slot back.
+        self.refused("INVALID_CREDENTIALS", 401, self.auth.confirm_password, user,
+                     "wrong-password-1", ADDRESS)
+        self.accounts.error = psycopg.OperationalError("connection lost")
+        self.refused("SITE_AUTH_UNAVAILABLE", 503, self.auth.confirm_password, user, PASSWORD,
+                     ADDRESS)
+        self.accounts.error = None
+        self.auth.confirm_password(user, PASSWORD, "198.51.100.9")
+        for _ in range(6):
+            self.assertTrue(site_auth._SIGNING_IN.acquire(blocking=False))
+        for _ in range(6):
+            site_auth._SIGNING_IN.release()
+
+    def test_confirm_password_reports_a_database_failure_without_details(self):
+        _, user = self.auth.login("boss", PASSWORD, ADDRESS)
+        for error in (psycopg.OperationalError("password=private-fixture"),
+                      SiteDatabaseNotConfigured("no url")):
+            self.accounts.error = error
+            refused = self.refused("SITE_AUTH_UNAVAILABLE", 503, self.auth.confirm_password,
+                                   user, PASSWORD, ADDRESS)
+            self.assertNotIn("private-fixture", str(refused))
+            self.assertIsNone(refused.__cause__)
+
+    def test_an_audit_failure_does_not_change_the_answer_to_a_wrong_password(self):
+        _, user = self.auth.login("boss", PASSWORD, ADDRESS)
+        self.accounts.audit_error = RuntimeError("audit table unavailable")
+        self.refused("INVALID_CREDENTIALS", 401, self.auth.confirm_password, user,
+                     "wrong-password-1", ADDRESS)
+
     def test_cookie_name_follows_the_secure_setting(self):
         self.assertEqual(self.auth.cookie, "garage_session")
         self.assertEqual(SiteAuth(self.accounts, secure_cookies=True).cookie,

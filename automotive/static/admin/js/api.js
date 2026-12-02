@@ -1,7 +1,7 @@
 // The dashboard's only door to the server. Every unsafe request carries the CSRF header;
 // a 401 means the session ended and sends the browser to the sign-in page.
 
-import { t } from './strings.js';
+import { has, t } from './strings.js';
 
 const LOGIN_URL = '/login?next=admin';
 const ENDED_KEY = 'garage.staff.session-ended';
@@ -219,7 +219,15 @@ export function describeError(error) {
     INVALID_IMAGE: 'gallery.err_invalid',
     IN_USE: 'offers.in_use',
     CATALOG_LOADING: 'offers.not_ready',
+    INVALID_CREDENTIALS: 'versions.wrong_password',
+    VERSIONS_NOT_CONFIGURED: 'versions.not_configured_title',
+    VERSIONS_STALE: 'versions.code.VERSIONS_STALE',
+    SWITCH_BUSY: 'versions.code.SWITCH_BUSY',
   };
+  // A refused switch names the reason in its fields: the same sentences the page shows.
+  if (error.code === 'NOT_ELIGIBLE' && has(`versions.code.${error.fields.reason}`)) {
+    return t(`versions.code.${error.fields.reason}`);
+  }
   if (byCode[error.code]) {
     return t(byCode[error.code]);
   }
@@ -273,6 +281,11 @@ export const api = {
   switchOffer: (kind, id, version, published) => request('PUT', `/api/admin/${kind}/${id}/published`,
     { body: { version, is_published: published } }),
   deleteOffer: (kind, id) => request('DELETE', `/api/admin/${kind}/${id}`),
+
+  // keepOnSessionEnd: the page polls and decides itself what an ended session means.
+  versions: (signal) => request('GET', '/api/admin/versions', { signal, keepOnSessionEnd: true }),
+  switchVersion: (channel, sha, password) => request('POST', '/api/admin/versions/switch',
+    { body: { channel, sha, password } }),
 
   media: (signal) => request('GET', '/api/admin/media', { signal }),
   uploadMedia: (file, type, onProgress) => upload('/api/admin/media', file, type, onProgress),

@@ -37,6 +37,8 @@ LIMITS = {
     # A photo or voice message, each one a paid reading.
     "chat_media": (3, 4),
     "login": (5, 5), "auth": (20, 30), "admin": (120, 300),
+    # A release switch asks for the password again, so it is a guessing surface like sign-in.
+    "step_up": (5, 5),
     # Signed-in staff tools poll chat turns; the legacy limiter still applies inside.
     "staff": (300, 1200),
     # Session cookies that turned out to belong to nobody, per address and for the whole
@@ -50,7 +52,8 @@ LIMITS = {
 # addresses could empty it and so keep everyone from signing in or opening a chat. What
 # these calls cost is bounded by the day budgets and the hashing and turn slots instead.
 WIDE = 4
-WIDE_CATEGORIES = frozenset({"login", "chat_create", "chat_message", "chat_media", "vin"})
+WIDE_CATEGORIES = frozenset({"login", "step_up", "chat_create", "chat_message", "chat_media",
+                             "vin"})
 # Look-ups of cookies never seen valid that may run at once. They share the worker threads
 # with every page, so a slow database must not let them take those.
 LOOKUPS = 4
@@ -206,6 +209,8 @@ def rule_for(path: str, method: str, staff_auth: bool) -> Rule:
         return Rule("login", "optional", guarded=True, origin=True, body_cap=4_096)
     if path.startswith("/api/auth/"):
         return Rule("auth", "optional", guarded=True, csrf=True, origin=True, body_cap=4_096)
+    if path == "/api/admin/versions/switch":
+        return Rule("step_up", "required", guarded=True, csrf=True, origin=True, body_cap=4_096)
     if path.startswith("/api/admin/"):
         cap = 1_700_000 if path.startswith("/api/admin/media") else 262_144
         return Rule("admin", "required", guarded=True, csrf=True, origin=True, body_cap=cap)

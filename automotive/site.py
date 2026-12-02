@@ -35,6 +35,7 @@ from automotive.site_meta_admin import build_meta_admin_router
 from automotive.site_pages import MediaCache, Pages, build_pages_router
 from automotive.site_repository import SiteDatabaseNotConfigured, SiteRepository
 from automotive.site_seo import PartsPages, build_seo_router
+from automotive.site_versions import build_versions_router
 
 LOGGER = logging.getLogger(__name__)
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -106,8 +107,9 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
                  site: dict | None = None) -> SiteContext:
     """Register the site's routes and middleware. ``site`` carries test doubles:
     ``repository`` (SiteRepository-like), ``catalog`` (a Catalog), ``public_search``,
-    ``buckets``, ``live`` (``{"store": ...}``: the Live chats store, None for none) and
-    ``prompts`` (a ``prompt_library.PromptStore``, None for none).
+    ``buckets``, ``live`` (``{"store": ...}``: the Live chats store, None for none),
+    ``prompts`` (a ``prompt_library.PromptStore``, None for none) and ``versions``
+    (``{"store": ...}``: a ``site_versions.VersionsStore`` over a throwaway state folder).
     ``search_service`` is the staff coordinator and is deliberately not reused for visitors."""
     overrides = site or {}
     origins = tuple(getattr(settings, "public_origins", ()) or ())
@@ -191,6 +193,8 @@ def install_site(app: FastAPI, settings: Any, *, repository: Any, vin_service: A
         offer_store=offer_store))
     app.include_router(build_meta_admin_router(settings, **overrides.get("meta", {})))
     app.include_router(build_meta_activity_router(settings, **overrides.get("meta_activity", {})))
+    app.include_router(build_versions_router(auth, site_repository, settings,
+                                             **overrides.get("versions", {})))
     app.include_router(build_live_router(live_store))
 
     @app.get("/api/v1/operator/release", include_in_schema=False)

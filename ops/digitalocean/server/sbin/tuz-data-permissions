@@ -5,6 +5,7 @@
 #   data/assistant   site writes, the Messenger worker reads the name and vehicle tables
 #   data/chat_logs   site only
 #   data/messenger   Messenger worker only
+#   data/messenger-testers   the testers' Messenger worker only (same account)
 #   data/crawl       crawler only
 set -euo pipefail
 data=/var/lib/tuz/data
@@ -15,13 +16,13 @@ done
 # The setgid bit makes new files belong to tuz-data, so the worker can read what the site adds.
 install -d -m 2750 -o tuz-site -g tuz-data "$data" "$data/assistant"
 install -d -m 0700 -o tuz-site -g tuz-site "$data/chat_logs"
-install -d -m 0700 -o tuz-messenger -g tuz-messenger "$data/messenger"
+install -d -m 0700 -o tuz-messenger -g tuz-messenger "$data/messenger" "$data/messenger-testers"
 install -d -m 0700 -o tuz-crawler -g tuz-crawler "$data/crawl"
 
 chown -R tuz-site:tuz-data "$data/assistant"
 find "$data/assistant" -type f -exec chmod 0640 {} +
 find "$data" -maxdepth 1 -type f -exec chown tuz-site:tuz-data {} + -exec chmod 0640 {} +
 chown -R tuz-site:tuz-site "$data/chat_logs"
-chown -R tuz-messenger:tuz-messenger "$data/messenger"
+chown -R tuz-messenger:tuz-messenger "$data/messenger" "$data/messenger-testers"
 chown -R tuz-crawler:tuz-crawler "$data/crawl"
-chmod -R go-rwx "$data/chat_logs" "$data/messenger" "$data/crawl"
+chmod -R go-rwx "$data/chat_logs" "$data/messenger" "$data/messenger-testers" "$data/crawl"
