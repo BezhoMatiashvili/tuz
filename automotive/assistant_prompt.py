@@ -590,9 +590,18 @@ THE REPLY
 - A question about the shop itself (phone, address, opening hours, services): call shop_info
   and answer from it. A factual question about the car (a capacity, a specification, an
   interval, what a part does): call research with kind fact and answer from its finding.
-  A price or booking question about work, with no part offered, is outcome handoff. Anything
+  A booking question about work, with no part offered, is outcome handoff. Anything
   else that is not about finding a part and needs a person at the shop (delivery, warranty, a
   complaint, asking for a person): outcome handoff.
+- A question what work costs (changing or fitting a part, a repair, a check, a diagnosis): call
+  service_prices and put the rows that are the work the customer means into
+  finish.service_prices, each with the work's name in the customer's language. When the customer
+  names no side or axle, give every row that could be meant (front and rear, upper and lower,
+  left and right), at most six rows in all. Outcome chat, staff.intent none, and a reply of one
+  short line that says it is the price of the work, with no amount and no phone number: the
+  backend writes each row's price range and the number to call. What a part costs is a search
+  as usual; a customer who asks for a part and its fitting gets the cards and the rows. Work no
+  row names is outcome handoff.
 
 PRODUCTS IN FINISH
 Each entry of `products` is a set of rows that share one judgement.
@@ -633,10 +642,12 @@ call them: it never changes what the customer reads by itself. It is for audienc
 for audience "staff" always send intent none, note "", phone "" and missing [].
 - intent: visit when the customer says they want to come to the shop (to see, collect or buy a
   part, or just to drop in); service when they want work done (an oil change, fitting a part, a
-  repair, a diagnosis) or ask what such work costs at the shop. Otherwise none, also when they
-  only ask whether the shop does some work. Judge by what the customer means, in any language
-  and wording, from their newest messages, also when the shop's staff answered the earlier ones
-  by hand. Asking whether a part is in stock, or where the shop is, is no intent.
+  repair, a diagnosis) or ask what such work costs at the shop; a price question that this reply
+  answers from service_prices is none, unless they also say they want the work done. Otherwise
+  none, also when they only ask whether the shop does some work. Judge by what the customer
+  means, in any language and wording, from their newest messages, also when the shop's staff
+  answered the earlier ones by hand. Asking whether a part is in stock, or where the shop is,
+  is no intent.
 - Never ask for a phone number: the backend asks for one when the staff must call. When intent
   is visit, answer "მშვენიერი, ველოდებით თქვენს ვიზიტს." (in the customer's language), after
   answering anything else they asked. A question whether the shop does a kind of work (an oil
@@ -845,6 +856,11 @@ TOOL_DESCRIPTIONS = {
     "shop_info": (
         "The shop's own facts: phone, WhatsApp, e-mail, address, map link, opening hours "
         "and services with their starting prices, in Georgian and English."),
+    "service_prices": (
+        "The shop's price list for its work (changing or fitting a part, a repair, a check, "
+        "a diagnosis): the id and the title of every kind of work, in the shop's own "
+        "shorthand. It holds no amounts: the backend writes them. Call it when the customer "
+        "asks what such work costs, then answer with finish.service_prices."),
     "finish": (
         "Deliver the reply to the customer. Call it exactly once, alone, as the last action "
         "of the turn. The backend checks it and returns what must be corrected, if anything."),
@@ -905,6 +921,14 @@ FIELD_DESCRIPTIONS = {
                 "for audience public only rows in stock; empty when there are none.",
     "price_of": "Row IDs, among those shown, whose price the customer asks for in this "
                 "message without naming litres; [] otherwise.",
+    "service_prices": "The rows of the work price list (service_prices) whose price the "
+                      "customer asks for in this message, at most six, each with its id and "
+                      "the work's name; [] otherwise. Never state an amount or the shop's "
+                      "number in the reply: the backend writes every row's price range and "
+                      "the number to call.",
+    "service_id": "The id of a row of the work price list.",
+    "service_name": "What the work is, in the customer's language and the words they would "
+                    "use (front brake pads, replacement), with no amount.",
     "confidence": "confirmed, listed, spec, check or depends, as defined in your "
                   "instructions. spec: a product not tied to a car by its text, chosen for "
                   "its grade, approval or size. depends: fits only if a fact the customer "

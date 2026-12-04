@@ -786,9 +786,9 @@ class ToolTests(unittest.TestCase):
         tools = tool_definitions()
         self.assertEqual([tool["name"] for tool in tools], [
             "search_catalog", "lookup_codes", "equivalents", "supplier_parts", "oil_guide",
-            "car_numbers", "research", "shop_info", "finish"])
+            "car_numbers", "research", "shop_info", "service_prices", "finish"])
         self.assertEqual([bool(tool.get("cache_control")) for tool in tools],
-                         [False] * 8 + [True])
+                         [False] * 9 + [True])
         forbidden = {"minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum",
                      "pattern", "anyOf", "oneOf", "allOf", "format"}
 
@@ -1911,8 +1911,9 @@ class ButtonTests(unittest.TestCase):
                          ["უკანა ხუნდები", "დისკები"])
         schema = tool_definitions()[-1]["input_schema"]["properties"]
         self.assertEqual(list(schema), ["language", "car_label", "oil_litres", "products",
-                                        "oil_quote", "price_of", "question", "options",
-                                        "suggestions", "reply", "notes", "outcome", "staff"])
+                                        "oil_quote", "price_of", "service_prices", "question",
+                                        "options", "suggestions", "reply", "notes", "outcome",
+                                        "staff"])
         self.assertEqual((schema["question"]["type"], schema["options"]["items"],
                           schema["suggestions"]["items"]),
                          ("string", {"type": "string"}, {"type": "string"}))

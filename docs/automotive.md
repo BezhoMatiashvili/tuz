@@ -913,6 +913,18 @@ When the stock reaches no oil, each oil's bottle price is written instead. A pri
 litres (`finish.price_of`) is written the same way. An oil whose name states no pack size is a
 one-litre pack.
 
+The price of the shop's work follows the same rule. The owner's list (`service_prices.toml`, from
+the owner's spreadsheet of 2026-12-04) gives each kind of work a standard price (`min`) and a
+hard case (`max`) in lari. The `service_prices` tool shows the model only the ids and titles;
+the model puts the rows the customer means into `finish.service_prices` with each work's name in
+the customer's language (at most six rows; a row id that is not in the list, a name that states an
+amount, or the field beside the handoff, nothing_found or sold_out outcomes goes back to the
+model). The code then writes one line per row ("name: min – max") and, under them, that the price
+depends on the car and the part and that the customer should call the number in the file
+(596333374) for the exact one. Such a reply is outcome `chat` with staff intent `none`: no handover and no
+alarm. Work no row names, and booking it, stay a handoff. To change a price, edit
+`service_prices.toml` and deploy; never reuse an id.
+
 The engine prepares itself when a conversation opens (it builds the catalogue index and
 has the provider read the fixed part of the prompt), so both screens open the conversation
 when the customer starts to write, not when the message is sent.
@@ -929,6 +941,7 @@ when the customer starts to write, not when the message is sent.
 | `car_numbers` | The crawled manufacturer catalogues (MANN-FILTER, NGK and the others in `parts_catalog`): which part numbers they list for this car in one part group, and the shop rows that carry those numbers, whatever car a row's own text names. The model gives the car's words and codes; it then picks the crawled vehicle that is the customer's car (`vehicle_ids`), and only that vehicle's numbers count for `confirmed`. Numbers shorter than five letters and digits are not matched to rows. |
 | `research` | A separate, time-boxed web-search request (`assistant_research.py`): the numbers that fit this car for a part, whether given numbers fit it, or a fact about the car. It runs beside the catalogue search, waits at most `AUTOMOTIVE_RESEARCH_SECONDS` (8 by default), keeps running in the background to fill its cache when it takes longer, and returns findings with the sites that show them and the shop rows that carry the numbers found. Its text comes from web pages, so in what the model sees links (also without `http` or `www`) and e-mail addresses are cut, pages appear by their site only, and a finding whose number is not written like a part number, or is written like a link, is dropped. In the customers' chat a number that could be a phone number (seven digits in a row in a finding's number; in the text, seven digits glued to letters of any script or joined by up to two separators) reaches the model only as a code the shop's rows carry or a number the request asked about: other such findings are dropped, notes and quotes are left out, and any other web text holding such a number (one date or a range of two apart) is left out whole rather than cut, since cutting also took build years and engine sizes. Staff see the numbers in the web text whole. The cache keeps the result as it came. Never a VIN or anything about the customer in a query; 7zap, PartSouq, RealOEM and RockAuto are blocked. Rows found this way are `check`, never `confirmed`. |
 | `shop_info` | The shop's own facts from the site content (phone, address, hours, services), in Georgian and English. |
+| `service_prices` | The ids and titles of the work in the owner's price list (no amounts: the code writes them, see above). |
 | `finish` | Ends the turn (see step 4). |
 
 All tools are read-only. Rows reach the model under per-conversation handles (`r1`, `r2`).

@@ -80,6 +80,7 @@ from automotive.live_alerts import clean_phone, search_facts, shortfall
 from automotive.messenger_render import price_text
 from automotive.model_client import out_of_credit
 from automotive.rules import Rules
+from automotive.service_prices import price_list
 
 LOGGER = logging.getLogger(__name__)
 MAX_OUTPUT_TOKENS = 2400
@@ -166,6 +167,17 @@ OIL_QUOTE = {
            "head_filter": "{litres} л масла + фильтр{brand} ({price}):",
            "with": " → с фильтром {price}", "foot": "Без стоимости работы."},
 }
+# What a customer reads under the price of work (the owner's words, changed 2026-12-04): the
+# backend writes every amount and the number to call, the model only names the work.
+# MAX_SERVICES: at most this many rows a reply.
+SERVICE_FOOT = {
+    "ka": "ფასი დამოკიდებულია მანქანასა და ნაწილზე. დასაზუსტებლად დაგვირეკეთ: {phone}",
+    "en": "The price depends on the car and the part. To confirm it, please call us: {phone}",
+    "ru": "Цена зависит от автомобиля и детали. Для уточнения позвоните нам: {phone}",
+}
+MAX_SERVICES = 6
+# These outcomes' replies are replaced by fixed words, so no price of work can go with them.
+WORDS_ONLY = ("handoff", "nothing_found", "sold_out")
 OIL_GRADE_CONFLICT = "Catalog oil grades disagree. Check the package label before offering."
 # What a customer reads when a person at the shop takes the chat over (the owner's words): staff
 # write back on Messenger; a website visitor can only be called.
@@ -1561,7 +1573,8 @@ class AssistantTurn:
             bad(f"Rows are marked depends ({open_facts}), but the reply asks nothing.",
                 "Ask for that fact in `question` with the values as options, or, if the "
                 "conversation settles it, mark the rows that fit as listed or check.")
-        if not named and not question and not suggestions:
+        services = self._services(raw.get("service_prices"), raw.get("outcome"), bad)
+        if not named and not question and not suggestions and not services:
             bad("finish has no products, no question and no suggestions.",
                 "Give at least one: rows to show, a question with options, or next-step "
                 "suggestions.")
@@ -1590,7 +1603,53 @@ class AssistantTurn:
             "suggestions": suggestions[:MAX_SUGGESTIONS],
             "notes": _text(raw.get("notes"), NOTES_LIMIT), "outcome": raw["outcome"],
             "staff": staff, "oil_quote": raw.get("oil_quote"), "price_of": raw.get("price_of"),
+            "service_prices": services,
             "oil_litres": raw.get("oil_litres"), "engine_choices": engine_choices}
+
+    def _services(self, value: Any, outcome: Any, bad: Any) -> list[dict]:
+        """``finish.service_prices``: the rows of the work price list whose price the customer
+        asked for, each with the work's name in their words. The model picks the rows; code
+        checks only that each id is a row and the name states no amount, and writes the amounts
+        itself (``_service_lines``). Absent or empty means no price of work was asked."""
+        if not value:
+            return []
+        _, rows = price_list()
+        chosen: dict[int, dict] = {}
+        for item in value if isinstance(value, list) else [None]:
+            item = item if isinstance(item, dict) else {}
+            number = item.get("id")
+            row = rows.get(number) if isinstance(number, int) else None
+            name = _text(item.get("name"), 80)
+            if row is None:
+                bad("service_prices must be a list of {id, name} with ids of the price list.",
+                    "Call service_prices and send the id of each row you choose.")
+            elif not name or PRICE.search(name):
+                bad(f"The name of service {row['id']} is empty or states an amount.",
+                    "Name the work in the customer's language and words, without a price.")
+            else:
+                chosen.setdefault(row["id"], {"id": row["id"], "name": name})
+        if len(chosen) > MAX_SERVICES:
+            bad(f"service_prices has {len(chosen)} rows; the limit is {MAX_SERVICES}.",
+                "Choose the rows that are the work the customer means, or ask which work it is.")
+            return []
+        if chosen and outcome in WORDS_ONLY:
+            bad(f"service_prices comes with outcome {outcome}, whose reply is replaced by fixed "
+                "words.", "Give the price with outcome chat (or offered, beside the cards); "
+                "send service_prices [] with the other outcomes.")
+            return []
+        return list(chosen.values())
+
+    def _service_lines(self, decision: dict, language: str) -> str:
+        """The price of each chosen kind of work as the owner's list gives it, and the number to
+        call for the exact one. The amounts are the list's, never the model's."""
+        if not decision.get("service_prices"):
+            return ""
+        phone, rows = price_list()
+        lines = [f"• {item['name']}: {price_text(rows[item['id']]['min'], language)} – "
+                 f"{price_text(rows[item['id']]['max'], language)}"
+                 for item in decision["service_prices"]]
+        return "\n".join([*lines, (SERVICE_FOOT.get(language) or SERVICE_FOOT["ka"]).format(
+            phone=phone)])
 
     def _staff(self, value: Any, bad: Any) -> dict:
         """``finish.staff``: what the shop's staff are told about this turn (dashboard > Live
@@ -1812,6 +1871,8 @@ class AssistantTurn:
             "outcome": outcome,
             # The prices the customer asked for are the backend's own: nothing failed in them.
             "oil_quote": raw.get("oil_quote"), "price_of": raw.get("price_of"),
+            "service_prices": self._services(raw.get("service_prices"), outcome,
+                                             lambda *_: None),
             "oil_litres": raw.get("oil_litres"),
             # An answer that failed a cosmetic check still tells the staff what they must know.
             "staff": self._staff(raw.get("staff"), lambda *_: None)}
@@ -2146,6 +2207,8 @@ class AssistantTurn:
             prices = self._price_lines(
                 [card for card in cards if str(card["product"]["source_product_id"]) in wanted],
                 language)
+        prices = "\n".join(part for part in (prices, self._service_lines(decision, language))
+                          if part)
         # Groups in the model's order; inside a group what is in the shop comes first.
         order: dict[str, int] = {}
         for card in cards:

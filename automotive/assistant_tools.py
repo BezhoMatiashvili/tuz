@@ -40,6 +40,7 @@ from automotive.codes import latin, normalize_code
 from automotive.oil_match import normalize_grade
 from automotive.parts_catalog import PartsCatalogService
 from automotive.recommendations import OIL_DPF_REQUIRED, OIL_MARKET_REQUIRED, RecommendationService
+from automotive.service_prices import price_list
 from automotive.stock import IN_STORE, WITHIN_HOURS
 
 ROW_COLUMNS = ("id", "name", "vehicle", "brand", "code", "cross_codes", "price", "store",
@@ -70,7 +71,7 @@ OUTCOMES = ("offered", "asked", "nothing_found", "sold_out", "chat", "handoff")
 STAFF_INTENTS = ("none", "visit", "service")
 LANGUAGES = ("ka", "en", "ru")
 READ_TOOLS = ("search_catalog", "lookup_codes", "equivalents", "supplier_parts", "oil_guide",
-              "car_numbers", "research", "shop_info")
+              "car_numbers", "research", "shop_info", "service_prices")
 RESEARCH_KINDS = ("numbers", "verify", "fact")
 SHOP_NUMBER = 5  # shorter numbers name parts of several brands: not matched to rows
 CARRIED_ROWS = 24  # rows a car_numbers or research answer carries
@@ -342,6 +343,7 @@ def tool_definitions(ttl: str = "") -> list[dict]:
             "question": _field("string", "research_question"),
         }),
         "shop_info": _schema({}),
+        "service_prices": _schema({}),
         # In the order the answer is decided: the language and the car, the rows, what to
         # ask, and only then the words for the customer.
         "finish": _schema({
@@ -362,6 +364,9 @@ def tool_definitions(ttl: str = "") -> list[dict]:
                                "Otherwise send no IDs and 0 litres.",
             },
             "price_of": _strings("price_of"),
+            "service_prices": _field("array", "service_prices", items=_schema({
+                "id": _field("integer", "service_id"), "name": _field("string", "service_name"),
+            })),
             "question": _field("string", "question"),
             "options": _strings("options"),
             "suggestions": _strings("suggestions"),
@@ -773,7 +778,8 @@ class Toolbox:
         tools = {"search_catalog": self._search, "lookup_codes": self._lookup,
                  "equivalents": self._equivalents, "supplier_parts": self._supplier,
                  "oil_guide": self._oil, "car_numbers": self._car_numbers,
-                 "research": self._research, "shop_info": self._shop_info}
+                 "research": self._research, "shop_info": self._shop_info,
+                 "service_prices": self._service_prices}
         tool = tools.get(name)
         if tool is None:
             raise ToolError(f"There is no tool named {name!r}.",
@@ -827,6 +833,8 @@ class Toolbox:
                 car, str(args.get("part") or "") or words("numbers", 2)) if part)
         elif name == "shop_info":
             text = "shop"
+        elif name == "service_prices":
+            text = "prices"
         else:
             car = " ".join(str(args.get(key)) for key in ("make", "model", "year")
                            if args.get(key))
@@ -1235,6 +1243,13 @@ class Toolbox:
             raise ToolError("The shop's details are not available here.",
                             "Say that the shop staff will tell, and offer to look for parts.")
         return Output({"georgian": shop_info(site, "ka"), "english": shop_info(site, "en")})
+
+    def _service_prices(self, args: dict) -> Output:
+        """Every kind of work the shop prices, by id and title. The amounts stay here: the
+        backend writes them under the reply (``Assistant._services``), the model never does."""
+        _, rows = price_list()
+        return Output({"services": [{"id": row["id"], "title": row["title"]}
+                                    for row in rows.values()]})
 
     # -- outside sources -------------------------------------------------------------------
 
