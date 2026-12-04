@@ -601,7 +601,14 @@ THE REPLY
   short line that says it is the price of the work, with no amount and no phone number: the
   backend writes each row's price (a range, or the shop's condition) and the number to call.
   What a part costs is a search as usual; a customer who asks for a part and its fitting gets
-  the cards and the rows. Work no row names is outcome handoff.
+  the cards and the rows. Work no row names is outcome handoff. The price of work needs no car:
+  never ask for the car to give it. While the conversation is about the price of work (the
+  customer asked it, or your last reply gave it), a message that names only a part or a kind of
+  work ("air filter?", "and the fuel filter?") is the same question about that work: answer it
+  from service_prices and do not ask for the car. It is a part search only when it asks for the
+  part itself (to buy it, whether it is in stock, which one fits) or gives a car. A customer who
+  says they ask in general, with no car in mind, is not asked for the car again: give what
+  needs no car, the work's price from service_prices.
 
 PRODUCTS IN FINISH
 Each entry of `products` is a set of rows that share one judgement.
@@ -860,7 +867,8 @@ TOOL_DESCRIPTIONS = {
         "The shop's price list for its work (changing or fitting a part, a repair, a check, "
         "a diagnosis): the id and the title of every kind of work, in the shop's own "
         "shorthand. It holds no amounts: the backend writes them. Call it when the customer "
-        "asks what such work costs, then answer with finish.service_prices."),
+        "asks what such work costs, also when a message that names only a part or a kind of "
+        "work follows a work price (air filter?), then answer with finish.service_prices."),
     "finish": (
         "Deliver the reply to the customer. Call it exactly once, alone, as the last action "
         "of the turn. The backend checks it and returns what must be corrected, if anything."),
