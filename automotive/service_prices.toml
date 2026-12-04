@@ -1,6 +1,8 @@
 # Prices of the shop's work, from the owner's list (მომსახურეობაა.xlsx, 2026-12-04), in lari.
 # min is the standard price, max the non-standard one. The bot tells a customer that the price
 # lies between the two and gives phone to call for the exact one (automotive/service_prices.py).
+# A row with a note (in ka, en and ru) instead of min and max holds a condition, not an amount: the
+# customer reads the note, with no call-us sentence.
 # An id is never reused: a new row takes the next number.
 phone = "596333374"
 services = [
@@ -96,4 +98,7 @@ services = [
   { id = 90, title = "ამთვლელი სენსორის შეცვლა", min = 50, max = 150 },
   { id = 91, title = "თვლების შეყრა", min = 35, max = 60 },
   { id = 92, title = "ნათურის შეცვლა", min = 10, max = 100 },
+  { id = 93, title = "ჰაერის ფილტრის შეცვლა", min = 10, max = 30 },
+  { id = 94, title = "საწვავის ფილტრის შეცვლა", min = 20, max = 50 },
+  { id = 95, title = "ზეთის შეცვლა", note = { ka = "უფასოა, თუ ზეთს ჩვენთან შეიძენთ", en = "free if you buy the oil from us", ru = "бесплатно, если вы покупаете масло у нас" } },
 ]

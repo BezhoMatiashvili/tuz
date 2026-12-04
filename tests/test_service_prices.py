@@ -32,6 +32,10 @@ FOOT = {
 # The website's price format puts a no-break space before the lari sign.
 FRONT = "• წინა ხუნდები: 10\u00a0₾ – 50\u00a0₾"
 REAR = "• უკანა ხუნდები: 10\u00a0₾ – 30\u00a0₾"
+OIL = {"id": 95, "name": "ზეთის შეცვლა"}
+AIR = {"id": 93, "name": "ჰაერის ფილტრის შეცვლა"}
+NOTE = {"ka": "უფასოა, თუ ზეთს ჩვენთან შეიძენთ", "en": "free if you buy the oil from us",
+        "ru": "бесплатно, если вы покупаете масло у нас"}
 PADS = {"id": 1, "name": "წინა ხუნდები"}
 PUBLIC = {"audience": "public", "memory": {}}
 
@@ -49,11 +53,18 @@ class PriceListTests(unittest.TestCase):
     def test_the_owners_list_is_read_whole(self):
         phone, rows = price_list()
         self.assertEqual(phone, "596333374")
-        self.assertEqual(len(rows), 92)
+        self.assertEqual(len(rows), 95)
         self.assertEqual(rows[1], {"id": 1, "title": "ხუნდი წნ", "min": 10, "max": 50})
         self.assertEqual(rows[92], {"id": 92, "title": "ნათურის შეცვლა", "min": 10, "max": 100})
+        # Added later by the owner: two filters, and the oil change that is free with the oil.
+        self.assertEqual(rows[93], {"id": 93, "title": "ჰაერის ფილტრის შეცვლა", "min": 10,
+                                    "max": 30})
+        self.assertEqual(rows[94], {"id": 94, "title": "საწვავის ფილტრის შეცვლა", "min": 20,
+                                    "max": 50})
+        self.assertEqual(rows[95]["title"], "ზეთის შეცვლა")
+        self.assertEqual(rows[95]["note"], NOTE)
 
-    def test_every_row_has_a_title_and_a_range(self):
+    def test_every_row_has_a_title_and_a_range_or_a_note_in_three_languages(self):
         _, rows = price_list()
         self.assertEqual(sorted(rows), list(rows))
         for number, row in rows.items():
@@ -61,7 +72,12 @@ class PriceListTests(unittest.TestCase):
                 self.assertEqual(row["id"], number)
                 self.assertEqual(row["title"], row["title"].strip())
                 self.assertTrue(row["title"])
-                self.assertTrue(0 < row["min"] < row["max"])
+                if "note" in row:
+                    self.assertEqual(set(row), {"id", "title", "note"})
+                    self.assertEqual(sorted(row["note"]), ["en", "ka", "ru"])
+                    self.assertTrue(all(row["note"].values()))
+                else:
+                    self.assertTrue(0 < row["min"] < row["max"])
         titles = [row["title"] for row in rows.values()]
         self.assertEqual(len(titles), len(set(titles)))
 
@@ -76,6 +92,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(content["services"], [{"id": row["id"], "title": row["title"]}
                                                for row in rows.values()])
         self.assertNotIn("min", json.dumps(content))
+        self.assertNotIn("note", json.dumps(content))
 
     def test_the_tool_and_its_finish_field_are_defined(self):
         tools = {tool["name"]: tool for tool in tool_definitions()}
@@ -119,6 +136,29 @@ class AnswerTests(unittest.TestCase):
                     language=language, reply=reply, outcome="chat",
                     service_prices=[{"id": 1, "name": name}]), message=message)
                 self.assertEqual(result["answer"].split("\n")[1:], [line, FOOT[language]])
+
+    def test_a_condition_is_written_in_the_shops_words_with_no_call_us_sentence(self):
+        result, _ = answer_of(priced(OIL), message="ზეთის შეცვლის ფასი მაინტერესებს")
+        self.assertEqual(result["answer"].split("\n")[1:],
+                         ["• ზეთის შეცვლა: უფასოა, თუ ზეთს ჩვენთან შეიძენთ"])
+        self.assertNotIn("596333374", result["answer"])
+        self.assertEqual((result["outcome"], result["staff"]["intent"]), ("chat", "none"))
+        for language, message, reply, name, line in (
+                ("en", "How much is an oil change?", "The price of the work.", "Oil change",
+                 "• Oil change: free if you buy the oil from us"),
+                ("ru", "Сколько стоит замена масла?", "Цена работы.", "Замена масла",
+                 "• Замена масла: бесплатно, если вы покупаете масло у нас")):
+            with self.subTest(language=language):
+                result, _ = answer_of(done(
+                    language=language, reply=reply, outcome="chat",
+                    service_prices=[{"id": 95, "name": name}]), message=message)
+                self.assertEqual(result["answer"].split("\n")[1:], [line])
+
+    def test_a_condition_beside_a_range_keeps_the_call_us_sentence_for_the_range(self):
+        result, _ = answer_of(priced(OIL, AIR, PADS))
+        self.assertEqual(result["answer"].split("\n")[1:], [
+            "• ზეთის შეცვლა: უფასოა, თუ ზეთს ჩვენთან შეიძენთ",
+            "• ჰაერის ფილტრის შეცვლა: 10\u00a0₾ – 30\u00a0₾", FRONT, FOOT["ka"]])
 
     def test_the_rows_stand_beside_the_cards_of_a_part_with_its_fitting(self):
         result, _ = answer_of(

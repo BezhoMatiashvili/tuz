@@ -599,9 +599,9 @@ THE REPLY
   names no side or axle, give every row that could be meant (front and rear, upper and lower,
   left and right), at most six rows in all. Outcome chat, staff.intent none, and a reply of one
   short line that says it is the price of the work, with no amount and no phone number: the
-  backend writes each row's price range and the number to call. What a part costs is a search
-  as usual; a customer who asks for a part and its fitting gets the cards and the rows. Work no
-  row names is outcome handoff.
+  backend writes each row's price (a range, or the shop's condition) and the number to call.
+  What a part costs is a search as usual; a customer who asks for a part and its fitting gets
+  the cards and the rows. Work no row names is outcome handoff.
 
 PRODUCTS IN FINISH
 Each entry of `products` is a set of rows that share one judgement.
@@ -924,8 +924,8 @@ FIELD_DESCRIPTIONS = {
     "service_prices": "The rows of the work price list (service_prices) whose price the "
                       "customer asks for in this message, at most six, each with its id and "
                       "the work's name; [] otherwise. Never state an amount or the shop's "
-                      "number in the reply: the backend writes every row's price range and "
-                      "the number to call.",
+                      "number in the reply: the backend writes every row's price (a range, or "
+                      "the shop's condition) and the number to call.",
     "service_id": "The id of a row of the work price list.",
     "service_name": "What the work is, in the customer's language and the words they would "
                     "use (front brake pads, replacement), with no amount.",

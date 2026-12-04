@@ -921,7 +921,10 @@ the customer's language (at most six rows; a row id that is not in the list, a n
 amount, or the field beside the handoff, nothing_found or sold_out outcomes goes back to the
 model). The code then writes one line per row ("name: min – max") and, under them, that the price
 depends on the car and the part and that the customer should call the number in the file
-(596333374) for the exact one. Such a reply is outcome `chat` with staff intent `none`: no handover and no
+(596333374) for the exact one. A row may hold a `note` in the shop's own words (ka, en, ru)
+instead of the two prices, for a condition such as the oil change that is free when the oil is
+bought here; its line is the note, and the call-us sentence is written only when some chosen row
+has a range. Such a reply is outcome `chat` with staff intent `none`: no handover and no
 alarm. Work no row names, and booking it, stay a handoff. To change a price, edit
 `service_prices.toml` and deploy; never reuse an id.
 

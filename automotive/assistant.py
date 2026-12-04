@@ -1640,16 +1640,24 @@ class AssistantTurn:
         return list(chosen.values())
 
     def _service_lines(self, decision: dict, language: str) -> str:
-        """The price of each chosen kind of work as the owner's list gives it, and the number to
-        call for the exact one. The amounts are the list's, never the model's."""
+        """The price of each chosen kind of work as the owner's list gives it, and, when a row has
+        a range, the number to call for the exact one. The figures and notes are the list's,
+        never the model's."""
         if not decision.get("service_prices"):
             return ""
         phone, rows = price_list()
-        lines = [f"• {item['name']}: {price_text(rows[item['id']]['min'], language)} – "
-                 f"{price_text(rows[item['id']]['max'], language)}"
-                 for item in decision["service_prices"]]
-        return "\n".join([*lines, (SERVICE_FOOT.get(language) or SERVICE_FOOT["ka"]).format(
-            phone=phone)])
+        lines, ranged = [], False
+        for item in decision["service_prices"]:
+            row = rows[item["id"]]
+            if "note" in row:  # A condition in the shop's words, not an amount.
+                lines.append(f"• {item['name']}: {row['note'].get(language) or row['note']['ka']}")
+            else:
+                ranged = True
+                lines.append(f"• {item['name']}: {price_text(row['min'], language)} – "
+                             f"{price_text(row['max'], language)}")
+        if ranged:
+            lines.append((SERVICE_FOOT.get(language) or SERVICE_FOOT["ka"]).format(phone=phone))
+        return "\n".join(lines)
 
     def _staff(self, value: Any, bad: Any) -> dict:
         """``finish.staff``: what the shop's staff are told about this turn (dashboard > Live
